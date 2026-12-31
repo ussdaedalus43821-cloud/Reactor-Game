@@ -38,6 +38,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import exact_math as xm
 import reactor_physics as phys
 from nova_vm import NovaVM
 
@@ -166,16 +167,16 @@ class ReactorHost:
             self.rng.seed(seed)
         self.physics.reset()
 
-        self.t = 0.0
+        self.t_ms = 0
         self.step_count = 0
-        self.rod_a = 0.0
-        self.rod_b = 0.0
-        self.rod_target_a = 0.0
-        self.rod_target_b = 0.0
+        self.rod_a = phys.as_rat(0)
+        self.rod_b = phys.as_rat(0)
+        self.rod_target_a = phys.as_rat(0)
+        self.rod_target_b = phys.as_rat(0)
 
         self.scram = False
-        self.scram_t = 0.0
-        self.flux_at_scram = 0.0
+        self.scram_t_ms = 0
+        self.flux_at_scram = phys.as_rat(0)
 
         self.game_over = False
         self.victory = False
@@ -188,9 +189,9 @@ class ReactorHost:
         self.scram_reason = ""
         self.trip_reset = False
 
-        self.flow_frac = 1.0
-        self.load_frac = 1.0
-        self.xenon_pcm = 0.0
+        self.flow_frac = phys.as_rat(1)
+        self.load_frac = phys.as_rat(1)
+        self.xenon_pcm = phys.as_rat(0)
         self.stuck_bank = ""
 
         self.pending_events = ["SIMULATION RESET -- REACTOR SUBCRITICAL"]
@@ -208,15 +209,17 @@ class ReactorHost:
         steps = max(0, min(int(steps), MAX_STEPS_PER_TICK))
         self.history = []
         if not self.game_over and not self.scram:
-            self.rod_target_a = phys.clamp(float(rod_target_a), 0.0, 100.0)
-            self.rod_target_b = phys.clamp(float(rod_target_b), 0.0, 100.0)
+            self.rod_target_a = phys.clamp(phys.as_rat(rod_target_a),
+                                           phys.as_rat(0), phys.as_rat(100))
+            self.rod_target_b = phys.clamp(phys.as_rat(rod_target_b),
+                                           phys.as_rat(0), phys.as_rat(100))
         for i in range(steps):
             self._substep(phys.PHYSICS_DT, operator_scram and i == 0,
                           faults_enabled)
         return self.snapshot()
 
     def _substep(self, dt, operator_scram, faults_enabled):
-        self.t += dt
+        self.t_ms += phys.TIME_MS_PER_STEP
         self.step_count += 1
 
         # 1. Rod drives -- finite speed, and a seized bank does not move.
@@ -226,9 +229,10 @@ class ReactorHost:
                                     self.stuck_bank == "B")
 
         # 2. Decay heat keeps the core warm long after the rods are in.
-        decay = 0.0
+        decay = phys.as_rat(0)
         if self.scram:
-            decay = phys.decay_heat_pct(self.flux_at_scram, self.t - self.scram_t,
+            elapsed_s = phys.as_rat(self.t_ms - self.scram_t_ms) / 1000
+            decay = phys.decay_heat_pct(self.flux_at_scram, elapsed_s,
                                         DECAY_HEAT_INITIAL_FRAC, DECAY_HEAT_TAU_S)
 
         # 3. Integrate the core.
@@ -245,20 +249,20 @@ class ReactorHost:
         self.alarm_text = ""
 
         inputs = {
-            "t": self.t,
+            "t": self._bound(self.t_exact),
             "flux_pct": self.physics.flux_percent,
             "fuel_temp_c": self.physics.fuel_temp,
             "mod_temp_c": self.physics.mod_temp,
             "out_temp_c": self.physics.out_temp,
             "pressure_mpa": self.physics.pressure,
-            "reactivity_pcm": self.physics.reactivity_pcm,
-            "decay_heat_pct": decay,
-            "rod_a": self.rod_a,
-            "rod_b": self.rod_b,
-            "rod_target_a": self.rod_target_a,
-            "rod_target_b": self.rod_target_b,
+            "reactivity_pcm": self.physics.reactivity_pcm_float,
+            "decay_heat_pct": self._bound(decay),
+            "rod_a": self._bound(self.rod_a),
+            "rod_b": self._bound(self.rod_b),
+            "rod_target_a": self._bound(self.rod_target_a),
+            "rod_target_b": self._bound(self.rod_target_b),
             "scram": self.scram,
-            "scram_elapsed": (self.t - self.scram_t) if self.scram else 0.0,
+            "scram_elapsed": self._bound(self.scram_elapsed_exact),
             "operator_scram": bool(operator_scram),
             "game_over": self.game_over,
             "victory": self.victory,
@@ -270,14 +274,14 @@ class ReactorHost:
             return
 
         g = self.vm.get_global
-        self.flow_frac = float(g("flow_frac", 1.0))
-        self.load_frac = float(g("load_frac", 1.0))
-        self.xenon_pcm = float(g("xenon_pcm", 0.0))
+        self.flow_frac = phys.as_rat(g("flow_frac", 1.0))
+        self.load_frac = phys.as_rat(g("load_frac", 1.0))
+        self.xenon_pcm = phys.as_rat(g("xenon_pcm", 0.0))
         self.stuck_bank = str(g("stuck_bank", ""))
         self.state = str(g("state", "STARTUP"))
         # NovaLang may drive the rods itself (the optional autopilot rule).
-        self.rod_target_a = float(g("rod_target_a", self.rod_target_a))
-        self.rod_target_b = float(g("rod_target_b", self.rod_target_b))
+        self.rod_target_a = phys.as_rat(g("rod_target_a", self._bound(self.rod_target_a)))
+        self.rod_target_b = phys.as_rat(g("rod_target_b", self._bound(self.rod_target_b)))
 
         if self.scram_requested and not self.scram:
             self._latch_scram()
@@ -300,22 +304,45 @@ class ReactorHost:
         protection system asked it to. Only one bank is ever stuck at a
         time (see reactor_rules.nova's fault injector), so a scram is
         never fully inert -- just possibly not enough on its own."""
-        self.flux_at_scram = self.physics.flux_percent
+        self.flux_at_scram = self.physics.flux_percent_exact
         self.scram = True
-        self.scram_t = self.t
+        self.scram_t_ms = self.t_ms
         if self.stuck_bank != "A":
-            self.rod_a = 0.0
+            self.rod_a = phys.as_rat(0)
         if self.stuck_bank != "B":
-            self.rod_b = 0.0
-        self.rod_target_a = 0.0
-        self.rod_target_b = 0.0
+            self.rod_b = phys.as_rat(0)
+        self.rod_target_a = phys.as_rat(0)
+        self.rod_target_b = phys.as_rat(0)
 
     # -- reporting ---------------------------------------------------------
 
+    @property
+    def t_exact(self):
+        return phys.as_rat(self.t_ms) / 1000
+
+    @property
+    def scram_elapsed_exact(self):
+        if not self.scram:
+            return phys.as_rat(0)
+        return phys.as_rat(self.t_ms - self.scram_t_ms) / 1000
+
+    @staticmethod
+    def _bound(value) -> float:
+        r = phys.as_rat(value)
+        return xm.float_from_scaled(
+            xm.round_half_up(r.numerator * 10 ** 9, r.denominator), 10 ** 9)
+
+    def exact_text(self, value, places=12) -> str:
+        return xm.decimal_places(phys.as_rat(value), places)
+
     def _peaking(self):
+        tilt_x = phys.clamp((self.rod_a - self.rod_b) / 100, phys.as_rat(-1),
+                            phys.as_rat(1))
+        tilt_y = phys.clamp((1 - self.flow_frac) * phys.xm.from_decimal("0.6"),
+                            phys.as_rat(-1), phys.as_rat(1))
         return {
-            "tilt_x": phys.clamp((self.rod_a - self.rod_b) / 100.0, -1.0, 1.0),
-            "tilt_y": phys.clamp((1.0 - self.flow_frac) * 0.6, -1.0, 1.0),
+            "tilt_x": self._bound(tilt_x),
+            "tilt_y": self._bound(tilt_y),
             "amp": 0.65,
             "n": GRID_N,
         }
@@ -328,29 +355,35 @@ class ReactorHost:
             fault = {
                 "name": self.vm.active_fault["name"],
                 "label": self.vm.active_fault["label"],
-                "elapsed": float(self.vm.get_global("fault_elapsed", 0.0)),
-                "duration": float(self.vm.get_global("fault_duration", 0.0)),
+                "elapsed": self._bound(self.vm.get_global("fault_elapsed", 0.0)),
+                "duration": self._bound(self.vm.get_global("fault_duration", 0.0)),
             }
         return {
             "ok": self.error == "",
-            "t": self.t,
+            "t": self._bound(self.t_exact),
+            "t_text": self.exact_text(self.t_exact, 3),
             "steps": self.step_count,
             "flux_pct": self.physics.flux_percent,
+            "flux_pct_text": self.exact_text(self.physics.flux_percent_exact),
             "fuel_temp_c": self.physics.fuel_temp,
+            "fuel_temp_c_text": self.exact_text(self.physics.fuel_temp_exact),
             "mod_temp_c": self.physics.mod_temp,
             "out_temp_c": self.physics.out_temp,
             "pressure_mpa": self.physics.pressure,
-            "reactivity_pcm": self.physics.reactivity_pcm,
-            "rod_a": self.rod_a,
-            "rod_b": self.rod_b,
-            "rod_target_a": self.rod_target_a,
-            "rod_target_b": self.rod_target_b,
-            "flow_frac": self.flow_frac,
-            "load_frac": self.load_frac,
-            "xenon_pcm": self.xenon_pcm,
+            "pressure_mpa_text": self.exact_text(self.physics.pressure_exact),
+            "reactivity_pcm": self.physics.reactivity_pcm_float,
+            "reactivity_pcm_text": self.exact_text(self.physics.reactivity_pcm),
+            "rod_a": self._bound(self.rod_a),
+            "rod_a_text": self.exact_text(self.rod_a, 6),
+            "rod_b": self._bound(self.rod_b),
+            "rod_target_a": self._bound(self.rod_target_a),
+            "rod_target_b": self._bound(self.rod_target_b),
+            "flow_frac": self._bound(self.flow_frac),
+            "load_frac": self._bound(self.load_frac),
+            "xenon_pcm": self._bound(self.xenon_pcm),
             "stuck_bank": self.stuck_bank,
             "scram": self.scram,
-            "scram_elapsed": (self.t - self.scram_t) if self.scram else 0.0,
+            "scram_elapsed": self._bound(self.scram_elapsed_exact),
             "state": self.state,
             "alarm_level": self.alarm_level,
             "alarm_text": self.alarm_text,
@@ -380,7 +413,7 @@ class Session:
             d = self.sim.vm.describe()
             return {"ok": True, "proto": PROTO_VERSION, "backend": phys.BACKEND,
                     "engine": "nova", "title": d["title"],
-                    "rules_version": d["version"], "dt": phys.PHYSICS_DT,
+                    "rules_version": d["version"], "dt": float(phys.PHYSICS_DT),
                     "hz": phys.PHYSICS_HZ, "grid": GRID_N}
         if cmd == "reset":
             return self.sim.reset(req.get("seed"))
@@ -414,12 +447,12 @@ class Session:
 
 def selftest(seconds: float = 60.0, seed: int = 7) -> dict:
     sim = ReactorHost(seed=seed)
-    steps = int(seconds / phys.PHYSICS_DT)
+    steps = int(seconds / float(phys.PHYSICS_DT))
     events = []
     snap = sim.snapshot()
     t0 = time.perf_counter()
     for i in range(steps):
-        target = 72.0 * min(1.0, (i * phys.PHYSICS_DT) / 60.0)
+        target = 72.0 * min(1.0, (i * float(phys.PHYSICS_DT)) / 60.0)
         snap = sim.advance(1, target, target, False, True)
         events.extend(snap["events"])
     wall = time.perf_counter() - t0

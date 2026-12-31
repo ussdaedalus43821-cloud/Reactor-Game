@@ -3,239 +3,386 @@ extends RefCounted
 
 ## Six-group point kinetics + lumped thermal-hydraulics, fixed-step RK4.
 ##
-## A line-for-line port of sim/reactor_physics.py. It runs the core on iOS
-## and Web, where Godot cannot spawn the Python daemon. Every constant here
-## is checked against the Python original by tools/check_parity.py, so the
-## two can never silently drift apart.
+## Integer fixed-scale port of reference/reactor_physics.py. Working state
+## is held at 1e-18 and 1e-12 degC. Each multiply-divide rounds half-up.
+## The stored state is coarser, and the leftover working units are carried.
 
-# -- delayed neutron data (U-235 thermal, six groups) ----------------------
-const BETA_I := [0.000215, 0.001424, 0.001274, 0.002568, 0.000748, 0.000273]
-const LAMBDA_I := [0.0124, 0.0305, 0.111, 0.301, 1.14, 3.01]
-const BETA_TOTAL := 0.006502
-
-## The true prompt-neutron generation time is ~2e-5 s, which makes the
-## kinetics equation far too stiff for explicit RK4 at a 0.05 s step.
-## LAMBDA_STAR is deliberately lengthened so RK4 stays inside its stability
-## region while keeping the six-group structure and the dynamics an
-## operator actually feels.
-const LAMBDA_STAR := 0.01
+const BETA_I_TEXT := ["0.000215", "0.001424", "0.001274", "0.002568", "0.000748", "0.000273"]
+const LAMBDA_I_TEXT := ["0.0124", "0.0305", "0.111", "0.301", "1.14", "3.01"]
+const BETA_I_INT := [215000, 1424000, 1274000, 2568000, 748000, 273000]
+const LAMBDA_I_INT := [12400, 30500, 111000, 301000, 1140000, 3010000]
+const BETA_TOTAL_INT := 6502000
 
 const PHYSICS_DT := 0.05
 const PHYSICS_HZ := 20
+const TIME_MS_PER_STEP := 50
 
-# -- reactivity model ------------------------------------------------------
-const ROD_W_MIN_PCM := -3000.0
-const ROD_W_MAX_PCM := 6000.0
-const ALPHA_FUEL_PCM_PER_C := -1.8
-const ALPHA_MOD_PCM_PER_C := -6.0
-const TF_REF_C := 300.0
-const TM_REF_C := 290.0
+const NW := 1000000000000000000
+const TW := 1000000000000
+const NS := 1000000000000
+const TS := 1000000
+const NRS := NW
+const TRS := TW
+const RS := 1000000
+const FS := 1000000
+const PCM_U := 1000000
+const ROD_FULL := 100000000
 
-# -- lumped thermal-hydraulics --------------------------------------------
-const C_FUEL := 2.0
-const C_MOD := 8.0
-const HTC_FUEL_MOD := 1.6
-const HTC_MOD_OUT := 1.2
-const T_FEED_C := 270.0
-const TAU_OUTLET := 3.0
-const T_COLD_C := 270.0
+const BETA_UPCM := [21500000, 142400000, 127400000, 256800000, 74800000, 27300000]
+const BETA_TOTAL_UPCM := 650200000
+const LAMBDA_NUM := [124, 305, 1110, 3010, 11400, 30100]
+const LAMBDA_DEN := 10000
+const MIN_N_W := 10000
 
-const MIN_FLUX := 1e-12
-const TEMP_FLOOR_C := -50.0
-const TEMP_CEILING_C := 12000.0
+var stored: Array = []
+var rem: Array = []
+var reactivity_pcm: Dictionary = {}
+var last_step_bits := 0
 
-const PRESSURE_BASE_MPA := 15.5
-const PRESSURE_PER_C := 0.02
-const PRESSURE_MIN_MPA := 0.1
-const PRESSURE_MAX_MPA := 22.0
-
-const MAX_ROD_RATE_PCT_S := 20.0
-
-## State vector, 10 elements:
-##   [0]     n        normalised neutron density, 1.0 == 100 % power
-##   [1..6]  C1..C6   delayed neutron precursors
-##   [7]     T_fuel   degC
-##   [8]     T_mod    degC
-##   [9]     T_out    degC, loop outlet (lags the moderator)
-var y: PackedFloat64Array = PackedFloat64Array()
-var reactivity_pcm := 0.0
-
-# Boundary conditions for the step in progress, held constant across all
-# four RK4 stages.
-var _rod_a := 0.0
-var _rod_b := 0.0
-var _flow := 1.0
-var _load := 1.0
-var _xenon := 0.0
-var _decay := 0.0
-
-var _k1 := PackedFloat64Array()
-var _k2 := PackedFloat64Array()
-var _k3 := PackedFloat64Array()
-var _k4 := PackedFloat64Array()
-var _tmp := PackedFloat64Array()
+var _y: Array = []
+var _rod_a := 0
+var _rod_b := 0
+var _flow := 0
+var _load := 0
+var _xenon := 0
+var _decay := 0
 
 
 func _init() -> void:
-	y.resize(10)
-	_k1.resize(10)
-	_k2.resize(10)
-	_k3.resize(10)
-	_k4.resize(10)
-	_tmp.resize(10)
 	reset()
 
 
 func reset() -> void:
-	var n0 := 1.0e-6
-	y[0] = n0
+	var n_w := ExactMath.w_from_int(NW / 1000000)
+	var y: Array = [n_w]
 	for i in range(6):
-		y[1 + i] = (float(BETA_I[i]) / (LAMBDA_STAR * float(LAMBDA_I[i]))) * n0
-	y[7] = T_COLD_C
-	y[8] = T_COLD_C
-	y[9] = T_COLD_C
-	reactivity_pcm = 0.0
+		var produced := ExactMath.w_mul_div(n_w, BETA_UPCM[i], 1000000000)
+		y.append(ExactMath.w_mul_div(produced, LAMBDA_DEN, LAMBDA_NUM[i]))
+	var cold := ExactMath.w_from_int(270 * TW)
+	y.append(cold)
+	y.append(cold)
+	y.append(cold)
+	stored.resize(10)
+	rem.resize(10)
+	_store(y)
+	reactivity_pcm = ExactMath.rat(0, 1)
 
 
-# -- reactivity ------------------------------------------------------------
-
-## Cubic rod worth: the last 10 % of withdrawal is worth far more than the
-## first 10 %, which is what makes the top of the band twitchy.
-static func bank_worth_pcm(position_percent: float) -> float:
-	var x := clampf(position_percent, 0.0, 100.0) / 100.0
-	return ROD_W_MIN_PCM + (ROD_W_MAX_PCM - ROD_W_MIN_PCM) * (x * x * x)
-
-
-static func doppler_reactivity_pcm(fuel_temp_c: float) -> float:
-	return ALPHA_FUEL_PCM_PER_C * (fuel_temp_c - TF_REF_C)
-
-
-static func moderator_reactivity_pcm(mod_temp_c: float) -> float:
-	return ALPHA_MOD_PCM_PER_C * (mod_temp_c - TM_REF_C)
+static func as_rat(v) -> Dictionary:
+	if typeof(v) == TYPE_DICTIONARY and (v as Dictionary).has("num"):
+		return v
+	if typeof(v) == TYPE_INT:
+		return ExactMath.rat(int(v), 1)
+	if typeof(v) == TYPE_STRING:
+		return ExactMath.rat_from_decimal(String(v))
+	var rf := ExactMath.rat_from_float(float(v))
+	var scaled := ExactMath.round_half_up_int(
+			ExactMath.bi_mul_int(rf["num"], RS), rf["den"])
+	return ExactMath.rat(scaled, RS)
 
 
-static func total_reactivity_pcm(rod_a: float, rod_b: float, fuel_temp_c: float,
-		mod_temp_c: float, xenon_pcm: float) -> float:
-	return bank_worth_pcm(rod_a) + bank_worth_pcm(rod_b) \
-		+ doppler_reactivity_pcm(fuel_temp_c) \
-		+ moderator_reactivity_pcm(mod_temp_c) + xenon_pcm
+static func _round_scaled(v, scale: int) -> int:
+	# Boundary quantization to integer micro-units. Rationals that already
+	# fit in native ints stay on the wide-integer path.
+	if typeof(v) == TYPE_INT:
+		return int(v) * scale
+	if typeof(v) == TYPE_DICTIONARY and (v as Dictionary).has("num"):
+		var r: Dictionary = v
+		var num_ok: bool = r["num"]["limbs"].size() <= 2
+		var den_ok: bool = r["den"]["limbs"].size() <= 2
+		if num_ok and den_ok:
+			var num := ExactMath.bi_to_int_checked(r["num"])
+			var den := ExactMath.bi_to_int_checked(r["den"])
+			return ExactMath.w_to_int(ExactMath.w_round_half_up(
+					ExactMath.w_mul_int(ExactMath.w_from_int(num), scale),
+					ExactMath.w_from_int(den)))
+	var rat := as_rat(v)
+	return ExactMath.round_half_up_int(ExactMath.bi_mul_int(rat["num"], scale), rat["den"])
 
 
-static func pressure_from_mod_temp(mod_temp_c: float) -> float:
-	return clampf(PRESSURE_BASE_MPA + PRESSURE_PER_C * (mod_temp_c - TM_REF_C),
-			PRESSURE_MIN_MPA, PRESSURE_MAX_MPA)
+static func as_micro(v) -> int:
+	return _round_scaled(v, RS)
 
 
-# -- integration -----------------------------------------------------------
-
-func _derivs(state: PackedFloat64Array, out: PackedFloat64Array) -> void:
-	var n := state[0]
-	var t_fuel := state[7]
-	var t_mod := state[8]
-	var t_out := state[9]
-
-	var rho_pcm := total_reactivity_pcm(_rod_a, _rod_b, t_fuel, t_mod, _xenon)
-	var rho := rho_pcm / 1.0e5
-
-	var dn := ((rho - BETA_TOTAL) / LAMBDA_STAR) * n
-	for i in range(6):
-		dn += float(LAMBDA_I[i]) * state[1 + i]
-	out[0] = dn
-
-	for i in range(6):
-		out[1 + i] = (float(BETA_I[i]) / LAMBDA_STAR) * n \
-			- float(LAMBDA_I[i]) * state[1 + i]
-
-	var p_percent := n * 100.0 + _decay
-	out[7] = (p_percent - HTC_FUEL_MOD * _flow * (t_fuel - t_mod)) / C_FUEL
-	out[8] = (HTC_FUEL_MOD * _flow * (t_fuel - t_mod) \
-		- HTC_MOD_OUT * _load * _flow * (t_mod - T_FEED_C)) / C_MOD
-	out[9] = (t_mod - t_out) / TAU_OUTLET
+static func as_upcm(v) -> int:
+	return _round_scaled(v, PCM_U)
 
 
-func _stage(base: PackedFloat64Array, k: PackedFloat64Array, scale: float) -> void:
+static func _dt_ratio(dt) -> Array:
+	if typeof(dt) == TYPE_DICTIONARY and (dt as Dictionary).has("num"):
+		var r: Dictionary = dt
+		if r["num"]["limbs"].size() <= 2 and r["den"]["limbs"].size() <= 2:
+			return [ExactMath.bi_to_int_checked(r["num"]), ExactMath.bi_to_int_checked(r["den"])]
+	var parsed := as_rat(dt)
+	return [ExactMath.bi_to_int_checked(parsed["num"]), ExactMath.bi_to_int_checked(parsed["den"])]
+
+
+static func bank_worth_upcm(rod_micro: int) -> int:
+	var rod := clampi(rod_micro, 0, ROD_FULL)
+	var rod2 := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(rod), rod, ROD_FULL))
+	var rod3 := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(rod2), rod, ROD_FULL))
+	var cubic := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(9000 * PCM_U), rod3, ROD_FULL))
+	return -3000 * PCM_U + cubic
+
+
+static func bank_worth_pcm(position_percent) -> Dictionary:
+	return ExactMath.rat(bank_worth_upcm(as_micro(position_percent)), PCM_U)
+
+
+func _doppler_upcm(fuel_w: Array) -> int:
+	var delta := ExactMath.w_sub(fuel_w, ExactMath.w_from_int(300 * TW))
+	return ExactMath.w_to_int(ExactMath.w_mul_div(delta, -1800000, TW))
+
+
+func _moderator_upcm(mod_w: Array) -> int:
+	var delta := ExactMath.w_sub(mod_w, ExactMath.w_from_int(290 * TW))
+	return ExactMath.w_to_int(ExactMath.w_mul_div(delta, -6000000, TW))
+
+
+func _rho_upcm(fuel_w: Array, mod_w: Array) -> int:
+	return bank_worth_upcm(_rod_a) + bank_worth_upcm(_rod_b) \
+			+ _doppler_upcm(fuel_w) + _moderator_upcm(mod_w) + _xenon
+
+
+func _working() -> Array:
+	var y: Array = []
 	for i in range(10):
-		_tmp[i] = base[i] + scale * k[i]
+		var ratio := (NW / NS) if i < 7 else (TW / TS)
+		var wide := ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[i])), ratio)
+		y.append(ExactMath.w_add(wide, ExactMath.w_from_int(int(rem[i]))))
+	return y
 
 
-## Classic 4th-order Runge-Kutta over the whole state vector at once.
-## Euler appears nowhere in this simulation.
-func step(dt: float, rod_a: float, rod_b: float, flow_frac: float,
-		load_frac: float, xenon_pcm: float, decay_pct: float) -> float:
-	_rod_a = rod_a
-	_rod_b = rod_b
-	_flow = flow_frac
-	_load = load_frac
-	_xenon = xenon_pcm
-	_decay = decay_pct
-
-	_derivs(y, _k1)
-	_stage(y, _k1, dt * 0.5)
-	_derivs(_tmp, _k2)
-	_stage(y, _k2, dt * 0.5)
-	_derivs(_tmp, _k3)
-	_stage(y, _k3, dt)
-	_derivs(_tmp, _k4)
-
-	var sixth := dt / 6.0
+func state_max_bits() -> int:
+	var widest := 1
 	for i in range(10):
-		y[i] = y[i] + sixth * (_k1[i] + 2.0 * _k2[i] + 2.0 * _k3[i] + _k4[i])
+		widest = maxi(widest, str(absi(int(stored[i]))).length())
+		widest = maxi(widest, str(absi(int(rem[i]))).length())
+	return widest
 
-	_sanitise()
-	reactivity_pcm = total_reactivity_pcm(rod_a, rod_b, y[7], y[8], xenon_pcm)
+
+func _store(y: Array) -> void:
+	var widest := 1
+	for i in range(10):
+		var ratio := (NW / NS) if i < 7 else (TW / TS)
+		var stored_w := ExactMath.w_round_half_up(y[i], ExactMath.w_from_int(ratio))
+		var stored_i := _wide_to_small(stored_w)
+		var recon := ExactMath.w_mul_int(ExactMath.w_from_int(stored_i), ratio)
+		var rem_i := _wide_to_small(ExactMath.w_sub(y[i], recon))
+		stored[i] = stored_i
+		rem[i] = rem_i
+		widest = maxi(widest, ExactMath.w_bit_length_proxy(y[i]))
+	last_step_bits = widest
+
+
+static func _wide_to_small(a: Array) -> int:
+	# Stored values and remainders fit in a signed 64-bit int.
+	var v := 0
+	var place := 1
+	for i in range(1, 5):
+		v += int(a[i]) * place
+		place *= ExactMath.WBASE
+	return v if int(a[0]) > 0 else -v
+
+
+func n_exact() -> Dictionary:
+	var n_w := ExactMath.w_add(
+			ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[0])), NW / NS),
+			ExactMath.w_from_int(int(rem[0])))
+	return _wide_rat(n_w, NW)
+
+
+func flux_percent_exact() -> Dictionary:
+	var n_w := ExactMath.w_add(
+			ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[0])), NW / NS),
+			ExactMath.w_from_int(int(rem[0])))
+	return _wide_rat(ExactMath.w_mul_int(n_w, 100), NW)
+
+
+func _temp_exact(i: int) -> Dictionary:
+	var t_w := ExactMath.w_add(
+			ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[i])), TW / TS),
+			ExactMath.w_from_int(int(rem[i])))
+	return _wide_rat(t_w, TW)
+
+
+func fuel_temp_exact() -> Dictionary:
+	return _temp_exact(7)
+
+
+func mod_temp_exact() -> Dictionary:
+	return _temp_exact(8)
+
+
+func out_temp_exact() -> Dictionary:
+	return _temp_exact(9)
+
+
+func pressure_exact() -> Dictionary:
+	var mod_w := ExactMath.w_add(
+			ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[8])), TW / TS),
+			ExactMath.w_from_int(int(rem[8])))
+	var delta := ExactMath.w_sub(mod_w, ExactMath.w_from_int(290 * TW))
+	var micro := 15500000 + ExactMath.w_to_int(ExactMath.w_mul_div(delta, 20000, TW))
+	micro = clampi(micro, 100000, 22000000)
+	return ExactMath.rat(micro, 1000000)
+
+
+static func _wide_rat(num: Array, den: int) -> Dictionary:
+	# Boundary rational. The numerator can exceed 64 bits, so build it
+	# through the bigint path only when a decimal string is requested.
+	var text := _wide_text(num)
+	return ExactMath.rat_div(ExactMath.rat_from_decimal(text), ExactMath.rat(den, 1))
+
+
+static func _wide_text(a: Array) -> String:
+	var limbs: Array = []
+	var started := false
+	for i in range(4, 0, -1):
+		var limb := int(a[i])
+		if not started and limb == 0 and i > 1:
+			continue
+		started = true
+		if limbs.is_empty():
+			limbs.append(str(limb))
+		else:
+			limbs.append("%09d" % limb)
+	var body := "".join(limbs) if not limbs.is_empty() else "0"
+	if int(a[0]) < 0 and body != "0":
+		return "-" + body
+	return body
+
+
+func flux_percent() -> float:
+	return ExactMath.rat_to_boundary_float(flux_percent_exact())
+
+
+func fuel_temp() -> float:
+	return ExactMath.rat_to_boundary_float(fuel_temp_exact())
+
+
+func mod_temp() -> float:
+	return ExactMath.rat_to_boundary_float(mod_temp_exact())
+
+
+func out_temp() -> float:
+	return ExactMath.rat_to_boundary_float(out_temp_exact())
+
+
+func pressure() -> float:
+	return ExactMath.rat_to_boundary_float(pressure_exact())
+
+
+func reactivity_pcm_float() -> float:
+	return ExactMath.rat_to_boundary_float(reactivity_pcm)
+
+
+func _derivs(y: Array) -> Array:
+	var n: Array = y[0]
+	var fuel: Array = y[7]
+	var mod: Array = y[8]
+	var out_t: Array = y[9]
+	var rho := _rho_upcm(fuel, mod)
+	var dn := ExactMath.w_mul_div(n, rho - BETA_TOTAL_UPCM, 1000000000)
+	for i in range(6):
+		dn = ExactMath.w_add(dn, ExactMath.w_mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN))
+	var result: Array = [dn]
+	for i in range(9):
+		result.append(ExactMath.w_zero())
+	for i in range(6):
+		var produced := ExactMath.w_mul_div(n, BETA_UPCM[i], 1000000000)
+		var decayed := ExactMath.w_mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN)
+		result[1 + i] = ExactMath.w_sub(produced, decayed)
+
+	var p_upct := ExactMath.w_to_int(ExactMath.w_mul_div(n, 100 * FS, NW)) + _decay
+	var d_fm := ExactMath.w_sub(fuel, mod)
+	var heat_fm := ExactMath.w_to_int(ExactMath.w_mul_div(d_fm, ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(16), _flow, 10)), TW))
+	result[7] = ExactMath.w_mul_div(ExactMath.w_from_int(p_upct - heat_fm), TW, 2 * FS)
+
+	var d_mo := ExactMath.w_sub(mod, ExactMath.w_from_int(270 * TW))
+	var heat_mo := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(12), _load, 10))
+	heat_mo = ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(heat_mo), _flow, FS))
+	heat_mo = ExactMath.w_to_int(ExactMath.w_mul_div(d_mo, heat_mo, TW))
+	result[8] = ExactMath.w_mul_div(ExactMath.w_from_int(heat_fm - heat_mo), TW, 8 * FS)
+	result[9] = ExactMath.w_mul_div(ExactMath.w_sub(mod, out_t), 1, 3)
+	return result
+
+
+func _axpy(y: Array, k: Array, num: int, den: int) -> Array:
+	var out: Array = []
+	for i in range(10):
+		out.append(ExactMath.w_add(y[i], ExactMath.w_mul_div(k[i], num, den)))
+	return _sanitise(out)
+
+
+func _sanitise(y: Array) -> Array:
+	if ExactMath.w_cmp_signed(y[0], ExactMath.w_from_int(MIN_N_W)) < 0:
+		y[0] = ExactMath.w_from_int(MIN_N_W)
+	for i in range(1, 7):
+		if int(y[i][0]) < 0:
+			y[i] = ExactMath.w_zero()
+	var floor_t := ExactMath.w_from_int(-50 * TW)
+	var ceil_t := ExactMath.w_from_int(12000 * TW)
+	for i in range(7, 10):
+		if ExactMath.w_cmp_signed(y[i], floor_t) < 0:
+			y[i] = floor_t
+		elif ExactMath.w_cmp_signed(y[i], ceil_t) > 0:
+			y[i] = ceil_t
+	return y
+
+
+func _rk4(y: Array, dt_num: int, dt_den: int) -> Array:
+	var k1 := _derivs(y)
+	var y2 := _axpy(y, k1, dt_num, 2 * dt_den)
+	var k2 := _derivs(y2)
+	var y3 := _axpy(y, k2, dt_num, 2 * dt_den)
+	var k3 := _derivs(y3)
+	var y4 := _axpy(y, k3, dt_num, dt_den)
+	var k4 := _derivs(y4)
+	var out: Array = []
+	for i in range(10):
+		var combo := ExactMath.w_add(k1[i], ExactMath.w_mul_int(k2[i], 2))
+		combo = ExactMath.w_add(combo, ExactMath.w_mul_int(k3[i], 2))
+		combo = ExactMath.w_add(combo, k4[i])
+		out.append(ExactMath.w_add(y[i], ExactMath.w_mul_div(combo, dt_num, 6 * dt_den)))
+	return _sanitise(out)
+
+
+func step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay_pct) -> Dictionary:
+	_rod_a = as_micro(rod_a)
+	_rod_b = as_micro(rod_b)
+	_flow = as_micro(flow_frac)
+	_load = as_micro(load_frac)
+	_xenon = as_upcm(xenon_pcm)
+	_decay = as_micro(decay_pct)
+	var ratio := _dt_ratio(dt)
+	var y := _rk4(_working(), ratio[0], ratio[1])
+	_store(y)
+	var rho := _rho_upcm(
+			ExactMath.w_add(ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[7])), TW / TS), ExactMath.w_from_int(int(rem[7]))),
+			ExactMath.w_add(ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[8])), TW / TS), ExactMath.w_from_int(int(rem[8]))))
+	reactivity_pcm = ExactMath.rat(rho, PCM_U)
 	return reactivity_pcm
 
 
-## Keep the integrator inside physical bounds. A diverging transient must
-## read as a meltdown on the panel, never as a NaN that takes the UI down.
-func _sanitise() -> void:
-	if is_nan(y[0]) or y[0] < MIN_FLUX:
-		y[0] = MIN_FLUX
-	for i in range(1, 7):
-		if is_nan(y[i]) or y[i] < 0.0:
-			y[i] = 0.0
-	for i in range(7, 10):
-		if is_nan(y[i]):
-			y[i] = TEMP_CEILING_C
-		y[i] = clampf(y[i], TEMP_FLOOR_C, TEMP_CEILING_C)
-
-
-# -- accessors -------------------------------------------------------------
-
-func flux_percent() -> float:
-	return y[0] * 100.0
-
-func fuel_temp() -> float:
-	return y[7]
-
-func mod_temp() -> float:
-	return y[8]
-
-func out_temp() -> float:
-	return y[9]
-
-func pressure() -> float:
-	return pressure_from_mod_temp(y[8])
-
-
-# -- helpers shared with the host ------------------------------------------
-
-## Move one rod bank toward its target at the finite drive rate.
-static func drive_rod(position: float, target: float, dt: float,
-		stuck: bool) -> float:
+static func drive_rod(position, target, dt, stuck: bool):
 	if stuck:
-		return position
-	var diff := target - position
-	var max_delta := MAX_ROD_RATE_PCT_S * dt
-	if absf(diff) <= max_delta:
-		return clampf(target, 0.0, 100.0)
-	return clampf(position + (max_delta if diff > 0.0 else -max_delta),
-			0.0, 100.0)
+		return as_rat(position)
+	var pos := as_micro(position)
+	var tgt := clampi(as_micro(target), 0, ROD_FULL)
+	var diff := tgt - pos
+	var ratio := _dt_ratio(dt)
+	var max_delta := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(20 * RS), ratio[0], ratio[1]))
+	if absi(diff) <= max_delta:
+		return ExactMath.rat(tgt, RS)
+	var stepped := pos + (max_delta if diff > 0 else -max_delta)
+	stepped = clampi(stepped, 0, ROD_FULL)
+	return ExactMath.rat(stepped, RS)
 
 
-## Fission products keep making heat after the rods are in: ~7 % of pre-trip
-## power immediately, decaying exponentially from there.
-static func decay_heat_pct(flux_pct_at_scram: float, seconds_since_scram: float,
-		initial_frac: float, tau_s: float) -> float:
-	var frac := maxf(0.0, flux_pct_at_scram / 100.0)
-	return initial_frac * frac * exp(-seconds_since_scram / tau_s)
+static func decay_heat_pct(flux_pct_at_scram, seconds_since_scram, initial_frac, tau_s) -> Dictionary:
+	var frac := ExactMath.rat_div(as_rat(flux_pct_at_scram), ExactMath.rat(100, 1))
+	if ExactMath.rat_cmp(frac, ExactMath.rat(0, 1)) < 0:
+		frac = ExactMath.rat(0, 1)
+	var exponent := ExactMath.rat_neg(ExactMath.rat_div(as_rat(seconds_since_scram), as_rat(tau_s)))
+	return ExactMath.rat_mul(as_rat(initial_frac), ExactMath.rat_mul(frac, ExactMath.exp_rat(exponent)))
