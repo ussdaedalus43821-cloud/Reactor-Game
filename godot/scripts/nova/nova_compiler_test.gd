@@ -31,10 +31,6 @@ func _initialize() -> void:
 	_show_sample("reactor_rules.nova", _read_res("res://scripts/reactor_rules.nova"),
 			Callable(self, "_read_no_imports"))
 
-	var daedalus_reader := Callable(self, "_read_under_scripts")
-	_show_sample("daedalus_rules.nova (fixture)",
-			_read_res("res://scripts/nova/fixtures/daedalus_rules.nova"), daedalus_reader)
-
 	_show_sample("closures (conformance case)",
 			"func counter() { let n = 0  return func() { n = n + 1 return n } }\n" +
 			"let a = counter()\nlet b = counter()\na() a()\nprint(a(), b())",
@@ -186,9 +182,3 @@ func _read_res(path: String):
 ## silently resolving something unintended.
 func _read_no_imports(_path: String):
 	return null
-
-
-## Mirrors nova_vm.gd's default reader: relative paths resolve under
-## res://scripts/, same as `NovaVM.SCRIPT_DIR`.
-func _read_under_scripts(path: String):
-	return _read_res("res://scripts/" + path)

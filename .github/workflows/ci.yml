@@ -38,7 +38,7 @@ jobs:
   # The two games ship the same GDScript port, each with its own copy of the files. This job compares them: every
   # .gd file in DaedalusGodot's scripts/nova must exist here, in godot/scripts/nova, byte for byte. A change to the
   # port therefore goes into both repositories, DaedalusGodot first (this job reads its `main`), or the job fails
-  # and says which file differs. Files that only this repository has (the checks, the corpus, the fixtures) are not
+  # and says which file differs. Files that only this repository has (the checks and the corpus) are not
   # part of the shared set.
   port-copies:
     name: port-copies (same files as DaedalusGodot)

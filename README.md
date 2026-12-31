@@ -86,7 +86,7 @@ A superset of the original rules DSL. `reactor_rules.nova` is byte-for-byte
 what it was and behaves identically; everything below is new.
 
 ```nova
-import "lib/combat.nova" as combat        # modules, with export/import
+import "lib/m.nova" as m                  # modules, with export/import
 
 func fib(n) {                             # functions and recursion
     if n < 2 { return n }
@@ -103,7 +103,7 @@ let d  = { name: "core", temp: 812.5 }
 d.temp = d.temp + 1
 while len(xs) > 0 { remove_at(xs, 0) }    # while / break / continue
 
-print("threat:", combat.threat_score(["capital", "wdart"]))
+print("twice:", m.twice(21))
 ```
 
 Numbers, strings, booleans, lists, dicts, `null` and functions;
@@ -175,12 +175,6 @@ godot/                          the Godot project — open this
       nova_vm.gd                load / eval / call + the rule engine
       parity_check.gd           replays the goldens in-engine
       conformance.json          generated goldens
-      fixtures/                 a second, larger NovaLang program, kept
-        daedalus_rules.nova     only as conformance-test fixtures for the
-        daedalus_ai.nova        interpreter (parity_check.gd loads these
-        daedalus_weapons.nova   three; the game they were written for
-        lib/combat.nova         lives in its own repo,
-                                 github.com/ussdaedalus43821-cloud/DaedalusGodot)
     widgets/                    dial, core map, strip chart, scram button…
   shaders/                      core heatmap, industrial backdrop
 reference/                      Python reference implementation (never ships)
@@ -275,11 +269,9 @@ Daedalus is a separate, standalone Godot 4 space-combat game whose ship
 stats, enemy AI and weapons logic are all written in NovaLang, using the
 same interpreter (`scripts/nova/`) that runs the reactor above. It lives
 in its own repository — [DaedalusGodot](https://github.com/ussdaedalus43821-cloud/DaedalusGodot)
-— not in this one. This repo keeps only `daedalus_rules.nova`,
-`daedalus_ai.nova` and `daedalus_weapons.nova`, loaded by
-`parity_check.gd` purely as a second, larger NovaLang program to test
-the interpreter's module/import system against; nothing here depends on
-Daedalus, and nothing playable ships with this repo.
+— not in this one. CI still checks that the shared NovaLang runtime files
+here match DaedalusGodot's copy. Nothing playable from Daedalus ships
+with this repo.
 
 ## License
 
