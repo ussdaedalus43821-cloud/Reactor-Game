@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import os
 import pathlib
 import re
@@ -48,6 +49,13 @@ problems: list[str] = []
 notes: list[str] = []
 
 TOLERANCE = 1e-12
+
+# Goldens rebuilt from the reference can drift in the last decimal place
+# across platforms and libm versions. Relative 1e-9 plus a tiny absolute
+# floor is far tighter than any real plant or language difference, and
+# still ignores that noise. Non-numeric values stay exact.
+GOLDEN_REL_TOL = 1e-9
+GOLDEN_ABS_TOL = 1e-12
 
 # Constants that exist in only one runtime for a good reason.
 PHYSICS_EXEMPT = {
@@ -271,6 +279,27 @@ def check_host_functions() -> None:
 # Conformance goldens
 # --------------------------------------------------------------------------
 
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def goldens_match(left, right) -> bool:
+    """True when two golden values agree. Numbers use a small tolerance;
+    strings, bools, nulls, and structure stay exact."""
+    if _is_number(left) and _is_number(right):
+        return math.isclose(float(left), float(right),
+                            rel_tol=GOLDEN_REL_TOL, abs_tol=GOLDEN_ABS_TOL)
+    if isinstance(left, dict) and isinstance(right, dict):
+        if left.keys() != right.keys():
+            return False
+        return all(goldens_match(left[key], right[key]) for key in left)
+    if isinstance(left, list) and isinstance(right, list):
+        if len(left) != len(right):
+            return False
+        return all(goldens_match(a, b) for a, b in zip(left, right))
+    return type(left) is type(right) and left == right
+
+
 def check_conformance() -> None:
     path = GD / "nova" / "conformance.json"
     if not path.exists():
@@ -285,7 +314,7 @@ def check_conformance() -> None:
 
     committed = json.loads(path.read_text(encoding="utf-8"))
     rebuilt = gen_conformance.build_doc()
-    if committed == rebuilt:
+    if goldens_match(committed, rebuilt):
         notes.append("conformance: %d cases + %d reactor frames, up to date"
                      % (len(rebuilt["cases"]),
                         len(rebuilt["reactor_trace"]["frames"])))
@@ -296,7 +325,7 @@ def check_conformance() -> None:
     old = {c["name"]: c for c in committed.get("cases", [])}
     new = {c["name"]: c for c in rebuilt["cases"]}
     for name in sorted(set(old) | set(new)):
-        if old.get(name) != new.get(name):
+        if not goldens_match(old.get(name), new.get(name)):
             problems.append("  case %r changed" % name)
 
 
