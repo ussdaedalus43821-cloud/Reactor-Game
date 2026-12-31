@@ -725,3 +725,315 @@ static func _exp_taylor_neg(r: Dictionary) -> Dictionary:
 		if bi_is_zero(term):
 			break
 	return rat_norm(total, scale)
+
+
+# ==========================================================================
+# Compact wide integers for the physics hot loop.
+# Layout: [sign, limb0, limb1, limb2, limb3], base 1e9, little endian.
+# Four limbs cover the working-scale state with room to spare.
+# ==========================================================================
+
+const WBASE := 1000000000
+
+
+static func w_zero() -> Array:
+	return [1, 0, 0, 0, 0]
+
+
+static func w_from_int(v: int) -> Array:
+	var sign := 1
+	var n := v
+	if n < 0:
+		sign = -1
+		n = -n
+	var out := [sign, 0, 0, 0, 0]
+	var i := 1
+	while n > 0 and i <= 4:
+		out[i] = n % WBASE
+		n = n / WBASE
+		i += 1
+	if n != 0:
+		push_error("wide integer overflow")
+	if out[1] == 0 and out[2] == 0 and out[3] == 0 and out[4] == 0:
+		out[0] = 1
+	return out
+
+
+static func w_is_zero(a: Array) -> bool:
+	return int(a[1]) == 0 and int(a[2]) == 0 and int(a[3]) == 0 and int(a[4]) == 0
+
+
+static func w_neg(a: Array) -> Array:
+	if w_is_zero(a):
+		return w_zero()
+	return [-int(a[0]), int(a[1]), int(a[2]), int(a[3]), int(a[4])]
+
+
+static func w_cmp_signed(a: Array, b: Array) -> int:
+	if w_is_zero(a) and w_is_zero(b):
+		return 0
+	if int(a[0]) != int(b[0]):
+		return 1 if int(a[0]) > int(b[0]) else -1
+	var c := w_cmp_abs(a, b)
+	return c if int(a[0]) > 0 else -c
+
+
+static func w_cmp_abs(a: Array, b: Array) -> int:
+	for i in range(4, 0, -1):
+		if int(a[i]) != int(b[i]):
+			return 1 if int(a[i]) > int(b[i]) else -1
+	return 0
+
+
+static func w_add(a: Array, b: Array) -> Array:
+	if int(a[0]) == int(b[0]):
+		var out := [int(a[0]), 0, 0, 0, 0]
+		var carry := 0
+		for i in range(1, 5):
+			var s := int(a[i]) + int(b[i]) + carry
+			out[i] = s % WBASE
+			carry = s / WBASE
+		if carry != 0:
+			push_error("wide add overflow")
+		if w_is_zero(out):
+			out[0] = 1
+		return out
+	var cmp := w_cmp_abs(a, b)
+	if cmp == 0:
+		return w_zero()
+	if cmp > 0:
+		return _w_sub_abs(a, b, int(a[0]))
+	return _w_sub_abs(b, a, int(b[0]))
+
+
+static func _w_sub_abs(a: Array, b: Array, sign: int) -> Array:
+	var out := [sign, 0, 0, 0, 0]
+	var borrow := 0
+	for i in range(1, 5):
+		var s := int(a[i]) - int(b[i]) - borrow
+		if s < 0:
+			s += WBASE
+			borrow = 1
+		else:
+			borrow = 0
+		out[i] = s
+	if w_is_zero(out):
+		out[0] = 1
+	return out
+
+
+static func w_sub(a: Array, b: Array) -> Array:
+	return w_add(a, w_neg(b))
+
+
+static func w_mul_int(a: Array, m: int) -> Array:
+	if m == 0 or w_is_zero(a):
+		return w_zero()
+	var sign := int(a[0])
+	var mm := m
+	if mm < 0:
+		sign = -sign
+		mm = -mm
+	# Multiply by a value that may itself be wider than one limb.
+	var mb := w_from_int(mm)
+	return w_mul(a, mb) if sign == int(a[0]) else w_neg(w_mul(a, mb))
+
+
+static func w_mul(a: Array, b: Array) -> Array:
+	if w_is_zero(a) or w_is_zero(b):
+		return w_zero()
+	var limbs := [0, 0, 0, 0, 0, 0, 0, 0]
+	for i in range(1, 5):
+		var carry := 0
+		for j in range(1, 5):
+			var k := i + j - 1
+			var tmp := int(limbs[k]) + int(a[i]) * int(b[j]) + carry
+			limbs[k] = tmp % WBASE
+			carry = tmp / WBASE
+		var k2 := i + 4
+		while carry != 0 and k2 < limbs.size():
+			var tmp2 := int(limbs[k2]) + carry
+			limbs[k2] = tmp2 % WBASE
+			carry = tmp2 / WBASE
+			k2 += 1
+	var sign := 1 if int(a[0]) == int(b[0]) else -1
+	var out := [sign, int(limbs[1]), int(limbs[2]), int(limbs[3]), int(limbs[4])]
+	if int(limbs[5]) != 0 or int(limbs[6]) != 0 or int(limbs[7]) != 0:
+		push_error("wide mul overflow")
+	if w_is_zero(out):
+		out[0] = 1
+	return out
+
+
+static func w_divmod_int(a: Array, den: int) -> Array:
+	# Divide a wide integer by a positive native int. Quotient digits stay
+	# inside one base-1e9 limb because the running remainder is < den.
+	if den <= 0:
+		push_error("wide division by zero")
+		return [w_zero(), w_zero()]
+	var quot := [int(a[0]), 0, 0, 0, 0]
+	var rem := 0
+	if den <= 4000000000:
+		for i in range(4, 0, -1):
+			var cur := rem * WBASE + int(a[i])
+			quot[i] = cur / den
+			rem = cur % den
+	else:
+		for i in range(4, 0, -1):
+			var qr := _div_rem_base(rem, int(a[i]), den)
+			quot[i] = qr[0]
+			rem = qr[1]
+	if w_is_zero(quot):
+		quot[0] = 1
+	var rem_w := w_from_int(rem)
+	if int(a[0]) < 0 and rem != 0:
+		rem_w[0] = -1
+	return [quot, rem_w]
+
+
+static func _div_rem_base(rem: int, limb: int, den: int) -> Array:
+	# (rem * 1e9 + limb) / den, with rem < den and den < 2^63.
+	# Build the dividend in base 2^16 so every product fits in int64.
+	var digits := [0, 0, 0, 0, 0, 0]
+	var v := rem
+	var n := 0
+	while v > 0:
+		digits[n] = v % 65536
+		v = v / 65536
+		n += 1
+	# multiply by 1e9 and add limb, base 65536
+	var carry := limb
+	for i in range(6):
+		var cur := int(digits[i]) * WBASE + carry
+		digits[i] = cur % 65536
+		carry = cur / 65536
+	# divide the base-65536 number by den
+	var qdigits := [0, 0, 0, 0, 0, 0]
+	var r := 0
+	for i in range(5, -1, -1):
+		var cur2 := r * 65536 + int(digits[i])
+		qdigits[i] = cur2 / den
+		r = cur2 % den
+	var q := 0
+	var place := 1
+	for i in range(6):
+		q += int(qdigits[i]) * place
+		place *= 65536
+	return [q, r]
+
+
+static func w_divmod(a: Array, b: Array) -> Array:
+	# Truncating division toward zero. Returns [quot, rem].
+	if w_is_zero(b):
+		push_error("wide division by zero")
+		return [w_zero(), w_zero()]
+	if int(b[2]) == 0 and int(b[3]) == 0 and int(b[4]) == 0 and int(b[1]) > 0:
+		var small := w_divmod_int(a, int(b[1]))
+		if int(b[0]) < 0 and not w_is_zero(small[0]):
+			small[0][0] = -int(small[0][0])
+		return small
+	if int(b[3]) == 0 and int(b[4]) == 0:
+		var den2 := int(b[1]) + int(b[2]) * WBASE
+		if den2 > 0:
+			var small2 := w_divmod_int(a, den2)
+			if int(b[0]) < 0 and not w_is_zero(small2[0]):
+				small2[0][0] = -int(small2[0][0])
+			return small2
+	var dividend := [1, int(a[1]), int(a[2]), int(a[3]), int(a[4])]
+	var divisor := [1, int(b[1]), int(b[2]), int(b[3]), int(b[4])]
+	if w_cmp_abs(dividend, divisor) < 0:
+		var rem0 := [int(a[0]), int(a[1]), int(a[2]), int(a[3]), int(a[4])]
+		if w_is_zero(rem0):
+			rem0[0] = 1
+		return [w_zero(), rem0]
+	# Binary long division on the absolute values.
+	var rem := w_zero()
+	var quot := w_zero()
+	var bits: Array = []
+	var v := [1, int(dividend[1]), int(dividend[2]), int(dividend[3]), int(dividend[4])]
+	while not w_is_zero(v):
+		bits.append(int(v[1]) % 2)
+		v = _w_shr1(v)
+	for i in range(bits.size() - 1, -1, -1):
+		rem = _w_shl1(rem)
+		if int(bits[i]) == 1:
+			rem[1] = int(rem[1]) + 1
+			# carry the possible 1e9 overflow from adding 1
+			var c := 1
+			while int(rem[c]) >= WBASE and c < 4:
+				rem[c] = int(rem[c]) - WBASE
+				rem[c + 1] = int(rem[c + 1]) + 1
+				c += 1
+		quot = _w_shl1(quot)
+		if w_cmp_abs(rem, divisor) >= 0:
+			rem = _w_sub_abs(rem, divisor, 1)
+			quot[1] = int(quot[1]) + 1
+			var c2 := 1
+			while int(quot[c2]) >= WBASE and c2 < 4:
+				quot[c2] = int(quot[c2]) - WBASE
+				quot[c2 + 1] = int(quot[c2 + 1]) + 1
+				c2 += 1
+	if int(a[0]) != int(b[0]) and not w_is_zero(quot):
+		quot[0] = -1
+	if int(a[0]) < 0 and not w_is_zero(rem):
+		rem[0] = -1
+	return [quot, rem]
+
+
+static func _w_shr1(a: Array) -> Array:
+	var out := [1, 0, 0, 0, 0]
+	var carry := 0
+	for i in range(4, 0, -1):
+		var cur := int(a[i]) + carry * WBASE
+		out[i] = cur / 2
+		carry = cur % 2
+	return out
+
+
+static func _w_shl1(a: Array) -> Array:
+	var out := [1, 0, 0, 0, 0]
+	var carry := 0
+	for i in range(1, 5):
+		var cur := int(a[i]) * 2 + carry
+		out[i] = cur % WBASE
+		carry = cur / WBASE
+	if carry != 0:
+		push_error("wide shift overflow")
+	return out
+
+
+static func w_round_half_up(num: Array, den: Array) -> Array:
+	# den must be positive.
+	var n := num
+	var d := den
+	if int(d[0]) < 0:
+		n = w_neg(n)
+		d = w_neg(d)
+	if int(n[0]) >= 0:
+		var nn := w_add(w_mul_int(n, 2), d)
+		var dd := w_mul_int(d, 2)
+		return w_divmod(nn, dd)[0]
+	var nn2 := w_add(w_mul_int(w_neg(n), 2), d)
+	var dd2 := w_mul_int(d, 2)
+	return w_neg(w_divmod(nn2, dd2)[0])
+
+
+static func w_mul_div(a: Array, b, den: int) -> Array:
+	var bb: Array = b if typeof(b) == TYPE_ARRAY else w_from_int(int(b))
+	return w_round_half_up(w_mul(a, bb), w_from_int(den))
+
+
+static func w_to_int(a: Array) -> int:
+	var v := int(a[1]) + int(a[2]) * WBASE + int(a[3]) * WBASE * WBASE
+	if int(a[4]) != 0 or v < 0:
+		push_error("wide value does not fit in int")
+	return v if int(a[0]) > 0 else -v
+
+
+static func w_bit_length_proxy(a: Array) -> int:
+	var n := 0
+	for i in range(1, 5):
+		if int(a[i]) != 0:
+			n = i
+	return n
+

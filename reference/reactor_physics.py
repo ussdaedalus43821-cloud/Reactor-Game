@@ -4,11 +4,12 @@ reactor_physics.py -- the hot loop.
 Six-group delayed-neutron point kinetics coupled to a lumped thermal-
 hydraulic model, integrated with fixed-step classical RK4.
 
-Every physics value is an integer at a fixed scale, or a reduced
-rational while a derivative is being formed. Remainders from storing
-the state back at its scale are carried into the next step. Rounding
-is half-up, away from zero, and happens only when a step writes the
-state or when a host/policy boundary asks for a decimal.
+The integrator is fixed-scale integer arithmetic. Neutron density and
+the precursors are held at 1e-15, temperatures at 1e-9 degC. Each
+multiply-divide rounds half-up back to that working scale, so integer
+width stays bounded inside the step. At the end of the step the working
+value is stored at a coarser scale and the leftover working units are
+carried as an integer remainder. No binary float enters the step.
 
 This module is pure physics: no I/O, no control logic, no game rules.
 Control logic lives in reactor_rules.nova.
@@ -25,7 +26,6 @@ import exact_math as xm
 
 # --------------------------------------------------------------------------
 # Delayed neutron data (U-235 thermal, six groups)
-# Written as decimal strings so the rational is the literal, not a float.
 # --------------------------------------------------------------------------
 
 BETA_I_TEXT = ["0.000215", "0.001424", "0.001274", "0.002568", "0.000748", "0.000273"]
@@ -34,21 +34,12 @@ BETA_I = [xm.from_decimal(x) for x in BETA_I_TEXT]
 LAMBDA_I = [xm.from_decimal(x) for x in LAMBDA_I_TEXT]
 BETA_TOTAL = sum(BETA_I, Fraction(0))
 
-# The true prompt-neutron generation time of a thermal reactor is ~2e-5 s.
-# At the 0.05 s fixed step this simulation runs on, that makes the kinetics
-# equation far too stiff for explicit RK4 (stability needs |dt*eig| < 2.785,
-# which 2e-5 s violates by ~100x for realistic reactivity swings).
-# LAMBDA_STAR is deliberately lengthened so RK4 stays inside its stability
-# region at dt = 0.05 s while preserving the six-group structure and the
-# qualitative dynamics operators actually feel.
+# See the previous model note: generation time is lengthened so explicit
+# RK4 stays stable at dt = 0.05 s.
 LAMBDA_STAR = xm.from_decimal("0.01")
 
 PHYSICS_DT = xm.from_decimal("0.05")
 PHYSICS_HZ = 20
-
-# --------------------------------------------------------------------------
-# Reactivity model
-# --------------------------------------------------------------------------
 
 ROD_W_MIN_PCM = xm.from_decimal("-3000")
 ROD_W_MAX_PCM = xm.from_decimal("6000")
@@ -57,10 +48,6 @@ ALPHA_FUEL_PCM_PER_C = xm.from_decimal("-1.8")
 ALPHA_MOD_PCM_PER_C = xm.from_decimal("-6.0")
 TF_REF_C = xm.from_decimal("300")
 TM_REF_C = xm.from_decimal("290")
-
-# --------------------------------------------------------------------------
-# Lumped thermal-hydraulics
-# --------------------------------------------------------------------------
 
 C_FUEL = xm.from_decimal("2.0")
 C_MOD = xm.from_decimal("8.0")
@@ -81,21 +68,47 @@ PRESSURE_MAX_MPA = xm.from_decimal("22.0")
 
 MAX_ROD_RATE_PCT_S = xm.from_decimal("20")
 
-# Stored-state scales. n and the precursors use 1e-15; temperatures use
-# 1e-9 degC. Remainders are carried at 1e-24 and 1e-18 respectively.
-N_SCALE = 10 ** 15
-T_SCALE = 10 ** 9
-N_REM_SCALE = 10 ** 18
-T_REM_SCALE = 10 ** 15
-PCM_SCALE = 10 ** 9
-ROD_SCALE = 10 ** 6          # micro-percent withdrawn
+# Working scales used inside RK4. Stored scales are 1000 times coarser;
+# the leftover working units are the carried remainder.
+NW = 1000000000000000000       # 1e-18 on n and precursors
+TW = 1000000000000             # 1e-12 degC
+NS = 1000000000000             # stored neutron / precursor scale
+TS = 1000000                   # stored micro-degC
+NRS = NW                       # remainder scale equals the working scale
+TRS = TW
+FS = 1000000
+PS = 1000000
+RS = 1000000
+PCM_U = 1000000                # micro-pcm
+ROD_FULL = 100 * RS            # micro-percent at 100 % withdrawn
 TIME_MS_PER_STEP = 50
+
+# Integer forms kept so the parity checker can compare the two cores.
+BETA_I_INT = [215000, 1424000, 1274000, 2568000, 748000, 273000]
+LAMBDA_I_INT = [12400, 30500, 111000, 301000, 1140000, 3010000]
+BETA_TOTAL_INT = sum(BETA_I_INT)
+
+# beta as micro-pcm: reactivity fraction * 1e5 pcm * 1e6 micro-pcm.
+BETA_UPCM = [21500000, 142400000, 127400000, 256800000, 74800000, 27300000]
+BETA_TOTAL_UPCM = sum(BETA_UPCM)
+# lambda numerator / 10000, from the decimal literals.
+LAMBDA_NUM = [124, 305, 1110, 3010, 11400, 30100]
+LAMBDA_DEN = 10000
+
+MIN_N_W = 10000                # 1e-12 flux == 1e-14 n, at NW = 1e18
+TEMP_FLOOR_W = -50 * TW
+TEMP_CEIL_W = 12000 * TW
 
 BACKEND = "exact"
 
 
 def clamp(v, lo, hi):
     return lo if v < lo else (hi if v > hi else v)
+
+
+def mul_div(a: int, b: int, den: int) -> int:
+    """Half-up of (a * b) / den. den must be positive."""
+    return xm.round_half_up(a * b, den)
 
 
 def as_rat(v) -> Fraction:
@@ -105,154 +118,178 @@ def as_rat(v) -> Fraction:
         return Fraction(v)
     if isinstance(v, str):
         return xm.from_decimal(v)
-    # Host/UI boundary: a float is accepted only after half-up rounding
-    # to micro-units, never by feeding the binary value into the core.
-    scaled = xm.round_half_up(Fraction(v).numerator * ROD_SCALE,
-                              Fraction(v).denominator)
-    return Fraction(scaled, ROD_SCALE)
+    scaled = xm.round_half_up(Fraction(v).numerator * RS, Fraction(v).denominator)
+    return Fraction(scaled, RS)
 
 
-def rod_from_percent(position_percent) -> int:
-    """Quantize a rod position to micro-percent, half-up."""
-    r = as_rat(position_percent)
-    return xm.round_half_up(r.numerator * ROD_SCALE, r.denominator)
+def as_micro(v) -> int:
+    r = as_rat(v)
+    return xm.round_half_up(r.numerator * RS, r.denominator)
+
+
+def as_upcm(v) -> int:
+    r = as_rat(v)
+    return xm.round_half_up(r.numerator * PCM_U, r.denominator)
+
+
+def dt_ratio(dt) -> tuple[int, int]:
+    """Return dt as a reduced positive rational of seconds."""
+    r = as_rat(dt)
+    if r <= 0:
+        raise ValueError("dt must be positive")
+    return r.numerator, r.denominator
+
+
+def bank_worth_upcm(rod_micro: int) -> int:
+    """Cubic rod worth in micro-pcm. rod_micro is micro-percent withdrawn."""
+    rod = clamp(rod_micro, 0, ROD_FULL)
+    # x = rod / ROD_FULL; worth_pcm = -3000 + 9000 * x^3
+    # worth_upcm = -3000*PCM_U + 9000*PCM_U * rod^3 / ROD_FULL^3
+    rod2 = mul_div(rod, rod, ROD_FULL)
+    rod3 = mul_div(rod2, rod, ROD_FULL)
+    return -3000 * PCM_U + mul_div(9000 * PCM_U, rod3, ROD_FULL)
 
 
 def bank_worth_pcm(position_percent) -> Fraction:
-    """Cubic rod worth: the last 10 % of withdrawal is worth far more than
-    the first 10 %, which is what makes the endgame twitchy."""
-    x = clamp(as_rat(position_percent), Fraction(0), Fraction(100)) / 100
-    return ROD_W_MIN_PCM + (ROD_W_MAX_PCM - ROD_W_MIN_PCM) * (x * x * x)
+    return Fraction(bank_worth_upcm(as_micro(position_percent)), PCM_U)
+
+
+def doppler_upcm(fuel_w: int) -> int:
+    # -1.8 pcm/C * (T - 300). T is at TW = 1e9.
+    # micro-pcm = -1.8 * 1e6 * (fuel_w - 300*TW) / TW = -1800 * delta / 1e9
+    return mul_div(-1800000, fuel_w - 300 * TW, TW)
+
+
+def moderator_upcm(mod_w: int) -> int:
+    # -6.0 pcm/C
+    return mul_div(-6000000, mod_w - 290 * TW, TW)
+
+
+def total_reactivity_upcm(rod_a_u, rod_b_u, fuel_w, mod_w, xenon_upcm) -> int:
+    return (bank_worth_upcm(rod_a_u) + bank_worth_upcm(rod_b_u)
+            + doppler_upcm(fuel_w) + moderator_upcm(mod_w) + xenon_upcm)
 
 
 def doppler_reactivity_pcm(fuel_temp_c) -> Fraction:
-    return ALPHA_FUEL_PCM_PER_C * (as_rat(fuel_temp_c) - TF_REF_C)
+    fuel_w = xm.round_half_up(as_rat(fuel_temp_c).numerator * TW,
+                              as_rat(fuel_temp_c).denominator)
+    return Fraction(doppler_upcm(fuel_w), PCM_U)
 
 
 def moderator_reactivity_pcm(mod_temp_c) -> Fraction:
-    return ALPHA_MOD_PCM_PER_C * (as_rat(mod_temp_c) - TM_REF_C)
+    mod_w = xm.round_half_up(as_rat(mod_temp_c).numerator * TW,
+                             as_rat(mod_temp_c).denominator)
+    return Fraction(moderator_upcm(mod_w), PCM_U)
 
 
 def total_reactivity_pcm(rod_a, rod_b, fuel_temp_c, mod_temp_c, xenon_pcm):
-    return (bank_worth_pcm(rod_a) + bank_worth_pcm(rod_b)
-            + doppler_reactivity_pcm(fuel_temp_c)
-            + moderator_reactivity_pcm(mod_temp_c)
-            + as_rat(xenon_pcm))
+    fuel_w = xm.round_half_up(as_rat(fuel_temp_c).numerator * TW,
+                              as_rat(fuel_temp_c).denominator)
+    mod_w = xm.round_half_up(as_rat(mod_temp_c).numerator * TW,
+                             as_rat(mod_temp_c).denominator)
+    return Fraction(total_reactivity_upcm(
+        as_micro(rod_a), as_micro(rod_b), fuel_w, mod_w, as_upcm(xenon_pcm)), PCM_U)
 
 
 def pressure_mpa(mod_temp_c) -> Fraction:
-    return clamp(PRESSURE_BASE_MPA + PRESSURE_PER_C * (as_rat(mod_temp_c) - TM_REF_C),
-                 PRESSURE_MIN_MPA, PRESSURE_MAX_MPA)
-
-
-# --------------------------------------------------------------------------
-# Derivatives + RK4, exact rational path
-# --------------------------------------------------------------------------
-#
-# State vector y (10 elements), each a Fraction while a step is formed:
-#   y[0]      n           normalised neutron density (1.0 == 100 % power)
-#   y[1..6]   C1..C6      delayed neutron precursor concentrations
-#   y[7]      T_fuel      degC
-#   y[8]      T_mod       degC
-#   y[9]      T_out       degC (loop outlet, lags the moderator)
-#
-# `p` carries this tick's boundary conditions -- rod positions, coolant flow
-# and turbine load fractions, xenon worth and decay heat. They are held
-# constant across the four RK4 stages of one step.
-
-
-# Stored-state scales. The integrator itself uses exact rationals, but
-# only inside one step. At the end of the step each component is rounded
-# half-up back to these scales, and the leftover is carried as an integer
-# at the remainder scale. Both integers stay a fixed size for the life
-# of the run.
-NS = 1000000000000000  # neutron density / precursors
-TS = 1000000           # micro-degC
-NRS = 1000000000000000000  # remainder scale for n and precursors
-TRS = 1000000000000        # remainder scale for temperatures
-FS = 1000000
-PS = 1000000
-RS = 1000000
-
-# Integer forms kept so the parity checker can compare the two cores.
-BETA_I_INT = [215000, 1424000, 1274000, 2568000, 748000, 273000]
-LAMBDA_I_INT = [12400, 30500, 111000, 301000, 1140000, 3010000]
-BETA_TOTAL_INT = sum(BETA_I_INT)
-
-
-def _scale_of(i: int) -> tuple[int, int]:
-    if i < 7:
-        return NS, NRS
-    return TS, TRS
+    mod_w = xm.round_half_up(as_rat(mod_temp_c).numerator * TW,
+                             as_rat(mod_temp_c).denominator)
+    # 15.5 + 0.02 * (T - 290), clamped. Result as micro-MPa then back.
+    micro = 15500000 + mul_div(20000, mod_w - 290 * TW, TW)
+    micro = clamp(micro, 100000, 22000000)
+    return Fraction(micro, 1000000)
 
 
 def _derivs(y, p):
+    """Integer derivatives. y and the result are working-scale units per second."""
     n = y[0]
-    t_fuel, t_mod, t_out = y[7], y[8], y[9]
+    fuel, mod, out = y[7], y[8], y[9]
+    rho = total_reactivity_upcm(p["rod_a"], p["rod_b"], fuel, mod, p["xenon"])
 
-    rho_pcm = total_reactivity_pcm(p["rod_a"], p["rod_b"], t_fuel, t_mod,
-                                   p["xenon_pcm"])
-    rho = rho_pcm / 100000
-
-    dn = ((rho - BETA_TOTAL) / LAMBDA_STAR) * n
+    # dn = ((rho_pcm - beta_pcm) / 1000) * n + sum(lambda_i * C_i)
+    # rho_pcm = rho_upcm / 1e6, so (rho_upcm - beta_upcm) * n / 1e9
+    dn = mul_div(rho - BETA_TOTAL_UPCM, n, 1000000000)
     for i in range(6):
-        dn += LAMBDA_I[i] * y[1 + i]
+        dn += mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN)
 
-    out = [dn] + [Fraction(0)] * 9
+    result = [dn, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     for i in range(6):
-        out[1 + i] = (BETA_I[i] / LAMBDA_STAR) * n - LAMBDA_I[i] * y[1 + i]
+        # (beta_i / Lambda) * n = beta_upcm * n / 1e9, Lambda = 0.01
+        produced = mul_div(BETA_UPCM[i], n, 1000000000)
+        decayed = mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN)
+        result[1 + i] = produced - decayed
 
-    flow = p["flow_frac"]
-    load = p["load_frac"]
-    p_percent = n * 100 + p["decay_heat_pct"]
+    # p_percent at micro-percent: n * 100 * FS / NW
+    p_upct = mul_div(n, 100 * FS, NW) + p["decay"]
+    flow = p["flow"]
+    load = p["load"]
+    # heat_fuel = 1.6 * flow * (Tf - Tm), in micro-percent-equivalent
+    # 1.6 * (flow/1e6) * (dT_w / TW) * 1e6 micro-percent
+    # = 1.6 * flow * dT_w / 1e9
+    d_fm = fuel - mod
+    heat_fm = mul_div(mul_div(16, flow, 10), d_fm, TW)
+    # dTf/dt = (p - heat) / 2, then * TW to working units per second
+    # p is micro-percent, so p/1e6 is percent, numerically equal to the
+    # power term used by the original model.
+    result[7] = mul_div(p_upct - heat_fm, TW, 2 * FS)
 
-    out[7] = (p_percent - HTC_FUEL_MOD * flow * (t_fuel - t_mod)) / C_FUEL
-    out[8] = (HTC_FUEL_MOD * flow * (t_fuel - t_mod)
-              - HTC_MOD_OUT * load * flow * (t_mod - T_FEED_C)) / C_MOD
-    out[9] = (t_mod - t_out) / TAU_OUTLET
-    return out
+    d_mo = mod - 270 * TW
+    # 1.2 * load * flow * (Tm - 270), result in micro-percent.
+    heat_mo = mul_div(12, load, 10)
+    heat_mo = mul_div(heat_mo, flow, FS)
+    heat_mo = mul_div(heat_mo, d_mo, TW)
+    result[8] = mul_div(heat_fm - heat_mo, TW, 8 * FS)
+
+    result[9] = mul_div(mod - out, 1, 3)
+    return result
 
 
-def _rk4(y, dt, p):
-    """Exact rational RK4. No rounding happens inside the step."""
-    k1 = _derivs(y, p)
-    y2 = [y[i] + dt / 2 * k1[i] for i in range(10)]
-    k2 = _derivs(y2, p)
-    y3 = [y[i] + dt / 2 * k2[i] for i in range(10)]
-    k3 = _derivs(y3, p)
-    y4 = [y[i] + dt * k3[i] for i in range(10)]
-    k4 = _derivs(y4, p)
-    out = [y[i] + (dt / 6) * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i])
-           for i in range(10)]
+def _axpy(y, k, num, den):
+    """y + (num/den) * k, each component rounded half-up to the working scale."""
+    out = [0] * 10
+    for i in range(10):
+        out[i] = y[i] + mul_div(k[i], num, den)
     return _sanitise(out)
 
 
 def _sanitise(y):
-    if y[0] < MIN_FLUX:
-        y[0] = MIN_FLUX
+    if y[0] < MIN_N_W:
+        y[0] = MIN_N_W
     for i in range(1, 7):
         if y[i] < 0:
-            y[i] = Fraction(0)
+            y[i] = 0
     for i in (7, 8, 9):
-        y[i] = clamp(y[i], TEMP_FLOOR_C, TEMP_CEILING_C)
+        y[i] = clamp(y[i], TEMP_FLOOR_W, TEMP_CEIL_W)
     return y
 
 
-def state_bit_sizes(stored, rem) -> dict:
-    """Largest numerator/denominator bit sizes of the stored integers.
+def _rk4(y, dt_num, dt_den, p):
+    k1 = _derivs(y, p)
+    y2 = _axpy(y, k1, dt_num, 2 * dt_den)
+    k2 = _derivs(y2, p)
+    y3 = _axpy(y, k2, dt_num, 2 * dt_den)
+    k3 = _derivs(y3, p)
+    y4 = _axpy(y, k3, dt_num, dt_den)
+    k4 = _derivs(y4, p)
+    out = [0] * 10
+    for i in range(10):
+        combo = k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]
+        out[i] = y[i] + mul_div(combo, dt_num, 6 * dt_den)
+    return _sanitise(out)
 
-    Stored state and carried remainders are plain integers, so the
-    denominator is 1 and the size cannot grow with the length of the run.
-    """
+
+def state_bit_sizes(stored, rem) -> dict:
     widest = 1
     for value in list(stored) + list(rem):
         widest = max(widest, abs(int(value)).bit_length())
     return {"max_bits": widest, "den_bits": 1}
 
 
-# --------------------------------------------------------------------------
-# Core object
-# --------------------------------------------------------------------------
+def _scale_pair(i: int) -> tuple[int, int]:
+    if i < 7:
+        return NS, NW
+    return TS, TW
+
 
 class ReactorPhysics:
     """Integrates the core. Owns no policy -- rods are handed to it as
@@ -262,121 +299,115 @@ class ReactorPhysics:
         self.reset()
 
     def reset(self):
-        n0 = Fraction(NS // 10 ** 6, NS)    # 1e-6
-        y = [n0]
+        n_w = NW // 1000000          # n = 1e-6
+        y = [n_w]
         for i in range(6):
-            y.append((BETA_I[i] / (LAMBDA_STAR * LAMBDA_I[i])) * n0)
-        y.extend([T_COLD_C, T_COLD_C, T_COLD_C])
+            # C = beta / (Lambda * lambda) * n = beta_upcm * n_w / (1e9 * lambda)
+            # Lambda = 0.01, beta = beta_upcm / 1e11, so beta/Lambda = beta_upcm / 1e9
+            produced = mul_div(BETA_UPCM[i], n_w, 1000000000)
+            y.append(mul_div(produced, LAMBDA_DEN, LAMBDA_NUM[i]))
+        cold = 270 * TW
+        y.extend([cold, cold, cold])
         self.stored = [0] * 10
         self.rem = [0] * 10
         self._store(y)
         self.reactivity_pcm = Fraction(0)
         self.last_step_bits = 0
 
-    def _rat_state(self):
-        y = []
+    def _working(self):
+        y = [0] * 10
         for i in range(10):
-            scale, rscale = _scale_of(i)
-            y.append(Fraction(self.stored[i], scale) + Fraction(self.rem[i], rscale))
+            stored_scale, work_scale = _scale_pair(i)
+            y[i] = self.stored[i] * (work_scale // stored_scale) + self.rem[i]
         return y
 
     def _store(self, y):
-        """Round once, half-up, onto the fixed scales. Remainders stay integers."""
         widest = 1
         for i in range(10):
-            scale, rscale = _scale_of(i)
-            stored = xm.round_half_up(y[i].numerator * scale, y[i].denominator)
-            leftover = y[i] - Fraction(stored, scale)
-            rem = xm.round_half_up(leftover.numerator * rscale, leftover.denominator)
+            stored_scale, work_scale = _scale_pair(i)
+            ratio = work_scale // stored_scale
+            stored = xm.round_half_up(y[i], ratio)
+            rem = y[i] - stored * ratio
             self.stored[i] = stored
             self.rem[i] = rem
-            widest = max(widest, y[i].numerator.bit_length(), y[i].denominator.bit_length(),
-                         abs(stored).bit_length(), abs(rem).bit_length())
+            widest = max(widest, abs(y[i]).bit_length(), abs(stored).bit_length(),
+                         abs(rem).bit_length())
         self.last_step_bits = widest
 
-    # -- accessors: exact rationals, plus boundary floats ------------------
+    def _n_w(self) -> int:
+        return self.stored[0] * (NW // NS) + self.rem[0]
+
+    def _t_w(self, i: int) -> int:
+        return self.stored[i] * (TW // TS) + self.rem[i]
 
     @property
     def n(self) -> Fraction:
-        return Fraction(self.stored[0], NS) + Fraction(self.rem[0], NRS)
+        return Fraction(self._n_w(), NW)
 
     @property
     def flux_percent_exact(self) -> Fraction:
-        return self.n * 100
+        return Fraction(self._n_w() * 100, NW)
 
     @property
     def fuel_temp_exact(self) -> Fraction:
-        return Fraction(self.stored[7], TS) + Fraction(self.rem[7], TRS)
+        return Fraction(self._t_w(7), TW)
 
     @property
     def mod_temp_exact(self) -> Fraction:
-        return Fraction(self.stored[8], TS) + Fraction(self.rem[8], TRS)
+        return Fraction(self._t_w(8), TW)
 
     @property
     def out_temp_exact(self) -> Fraction:
-        return Fraction(self.stored[9], TS) + Fraction(self.rem[9], TRS)
+        return Fraction(self._t_w(9), TW)
 
     @property
     def pressure_exact(self) -> Fraction:
         return pressure_mpa(self.mod_temp_exact)
 
+    def _boundary_float(self, value: Fraction) -> float:
+        return xm.float_from_scaled(
+            xm.round_half_up(value.numerator * 10 ** 9, value.denominator),
+            10 ** 9)
+
     @property
     def flux_percent(self) -> float:
-        return xm.float_from_scaled(
-            xm.round_half_up(self.flux_percent_exact.numerator * 10 ** 9,
-                             self.flux_percent_exact.denominator),
-            10 ** 9)
+        return self._boundary_float(self.flux_percent_exact)
 
     @property
     def fuel_temp(self) -> float:
-        return xm.float_from_scaled(
-            xm.round_half_up(self.fuel_temp_exact.numerator * 10 ** 9,
-                             self.fuel_temp_exact.denominator),
-            10 ** 9)
+        return self._boundary_float(self.fuel_temp_exact)
 
     @property
     def mod_temp(self) -> float:
-        return xm.float_from_scaled(
-            xm.round_half_up(self.mod_temp_exact.numerator * 10 ** 9,
-                             self.mod_temp_exact.denominator),
-            10 ** 9)
+        return self._boundary_float(self.mod_temp_exact)
 
     @property
     def out_temp(self) -> float:
-        return xm.float_from_scaled(
-            xm.round_half_up(self.out_temp_exact.numerator * 10 ** 9,
-                             self.out_temp_exact.denominator),
-            10 ** 9)
+        return self._boundary_float(self.out_temp_exact)
 
     @property
     def pressure(self) -> float:
-        p = self.pressure_exact
-        return xm.float_from_scaled(
-            xm.round_half_up(p.numerator * 10 ** 9, p.denominator), 10 ** 9)
+        return self._boundary_float(self.pressure_exact)
 
     @property
     def reactivity_pcm_float(self) -> float:
-        r = self.reactivity_pcm
-        return xm.float_from_scaled(
-            xm.round_half_up(r.numerator * 10 ** 9, r.denominator), 10 ** 9)
-
-    # -- integration -----------------------------------------------------
+        return self._boundary_float(self.reactivity_pcm)
 
     def step(self, dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm,
              decay_heat_pct):
+        dt_num, dt_den = dt_ratio(dt)
         p = {
-            "rod_a": as_rat(rod_a),
-            "rod_b": as_rat(rod_b),
-            "flow_frac": as_rat(flow_frac),
-            "load_frac": as_rat(load_frac),
-            "xenon_pcm": as_rat(xenon_pcm),
-            "decay_heat_pct": as_rat(decay_heat_pct),
+            "rod_a": as_micro(rod_a),
+            "rod_b": as_micro(rod_b),
+            "flow": as_micro(flow_frac),
+            "load": as_micro(load_frac),
+            "xenon": as_upcm(xenon_pcm),
+            "decay": as_micro(decay_heat_pct),
         }
-        y = _rk4(self._rat_state(), as_rat(dt), p)
+        y = _rk4(self._working(), dt_num, dt_den, p)
         self._store(y)
-        self.reactivity_pcm = total_reactivity_pcm(
-            p["rod_a"], p["rod_b"], self.fuel_temp_exact, self.mod_temp_exact,
-            p["xenon_pcm"])
+        self.reactivity_pcm = Fraction(total_reactivity_upcm(
+            p["rod_a"], p["rod_b"], self._t_w(7), self._t_w(8), p["xenon"]), PCM_U)
         return self.reactivity_pcm
 
     def snapshot(self) -> dict:
@@ -391,28 +422,23 @@ class ReactorPhysics:
 
 
 def drive_rod(position, target, dt, stuck: bool):
-    """Move one rod bank toward its target at the finite drive rate.
-
-    Positions are rationals in percent withdrawn. The drive step is
-    exact: 20 %/s * 0.05 s = 1 % per tick.
-    """
     if stuck:
         return as_rat(position)
-    pos = as_rat(position)
-    tgt = clamp(as_rat(target), Fraction(0), Fraction(100))
+    pos = as_micro(position)
+    tgt = clamp(as_micro(target), 0, ROD_FULL)
     diff = tgt - pos
-    max_delta = MAX_ROD_RATE_PCT_S * as_rat(dt)
+    dt_num, dt_den = dt_ratio(dt)
+    # 20 %/s = 20 * RS micro-percent per second
+    max_delta = mul_div(20 * RS, dt_num, dt_den)
     if abs(diff) <= max_delta:
-        return tgt
+        return Fraction(tgt, RS)
     stepped = pos + (max_delta if diff > 0 else -max_delta)
-    return clamp(stepped, Fraction(0), Fraction(100))
+    stepped = clamp(stepped, 0, ROD_FULL)
+    return Fraction(stepped, RS)
 
 
 def decay_heat_pct(flux_pct_at_scram, seconds_since_scram,
                    initial_frac, tau_s) -> Fraction:
-    """Fission products keep making heat after the rods are in. Drops to
-    ~7 % of pre-trip power immediately, then decays by the deterministic
-    rational exp, not libm."""
     frac = as_rat(flux_pct_at_scram) / 100
     if frac < 0:
         frac = Fraction(0)

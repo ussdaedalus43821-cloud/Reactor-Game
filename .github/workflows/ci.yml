@@ -119,6 +119,14 @@ jobs:
         run: |
           timeout 600 "$GODOT" --headless --path . --import || timeout 600 "$GODOT" --headless --path . --import
 
+      - name: Physics step timing
+        working-directory: godot
+        run: |
+          set -euo pipefail
+          "$GODOT" --headless --path . --script res://scripts/nova/step_timing.gd 2>&1 | tee "$RUNNER_TEMP/timing.log"
+          grep -F "step_timing avg_ms" "$RUNNER_TEMP/timing.log" \
+            || { echo "::error::step_timing.gd did not report a timing"; exit 1; }
+
       - name: Parity check (parity_check.gd, both backends)
         working-directory: godot
         run: |
