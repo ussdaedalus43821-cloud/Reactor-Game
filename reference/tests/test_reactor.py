@@ -604,32 +604,32 @@ class TestPhysics(unittest.TestCase):
             w = phys.bank_worth_pcm(pct)
             self.assertGreater(w, prev)
             prev = w
-        bottom = phys.bank_worth_pcm(10.0) - phys.bank_worth_pcm(0.0)
-        top = phys.bank_worth_pcm(100.0) - phys.bank_worth_pcm(90.0)
-        self.assertGreater(top, 50.0 * bottom)
+        bottom = phys.bank_worth_pcm(10) - phys.bank_worth_pcm(0)
+        top = phys.bank_worth_pcm(100) - phys.bank_worth_pcm(90)
+        self.assertGreater(top, 50 * bottom)
 
     def test_rods_in_means_shutdown(self):
         r = phys.ReactorPhysics()
         for _ in range(2000):
             r.step(0.05, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0)
-        self.assertLess(r.flux_percent, 1e-3)
-        self.assertLess(abs(r.fuel_temp - phys.T_COLD_C), 1.0)
+        self.assertLess(r.flux_percent_exact, phys.xm.from_decimal("0.001"))
+        self.assertLess(abs(r.fuel_temp_exact - phys.T_COLD_C), 1)
 
     def test_reaches_a_stable_operating_point(self):
         r = phys.ReactorPhysics()
         for _ in range(8000):
             r.step(0.05, 72.0, 72.0, 1.0, 1.0, 0.0, 0.0)
-        flux_a, temp_a = r.flux_percent, r.fuel_temp
+        flux_a, temp_a = r.flux_percent_exact, r.fuel_temp_exact
         for _ in range(2000):
             r.step(0.05, 72.0, 72.0, 1.0, 1.0, 0.0, 0.0)
-        self.assertLess(abs(r.flux_percent - flux_a), 0.5)
-        self.assertLess(abs(r.fuel_temp - temp_a), 1.0)
-        self.assertGreater(r.flux_percent, 50.0)
-        self.assertLess(abs(r.reactivity_pcm), 20.0)
+        self.assertLess(abs(r.flux_percent_exact - flux_a), phys.xm.from_decimal("0.5"))
+        self.assertLess(abs(r.fuel_temp_exact - temp_a), 1)
+        self.assertGreater(r.flux_percent_exact, 50)
+        self.assertLess(abs(r.reactivity_pcm), 20)
 
     def test_negative_temperature_feedback(self):
-        self.assertLess(phys.doppler_reactivity_pcm(1000.0), 0.0)
-        self.assertLess(phys.moderator_reactivity_pcm(1000.0), 0.0)
+        self.assertLess(phys.doppler_reactivity_pcm(1000), 0)
+        self.assertLess(phys.moderator_reactivity_pcm(1000), 0)
 
     def test_rk4_is_fourth_order(self):
         """Halving the step must cut the error by ~16x -- the check that the
@@ -638,7 +638,7 @@ class TestPhysics(unittest.TestCase):
             r = phys.ReactorPhysics()
             for _ in range(int(total / dt)):
                 r.step(dt, 74.0, 74.0, 1.0, 1.0, 0.0, 0.0)
-            return r.flux_percent
+            return float(r.flux_percent_exact)
 
         ref = run(0.00125)
         e_coarse = abs(run(0.02) - ref)
@@ -650,21 +650,24 @@ class TestPhysics(unittest.TestCase):
         r = phys.ReactorPhysics()
         for _ in range(4000):
             r.step(0.05, 100.0, 100.0, 0.0, 0.0, 0.0, 0.0)
-            self.assertFalse(math.isnan(r.flux_percent))
-            self.assertFalse(math.isnan(r.fuel_temp))
-        self.assertLessEqual(r.fuel_temp, phys.TEMP_CEILING_C)
+            self.assertGreaterEqual(r.flux_percent_exact, 0)
+            self.assertGreaterEqual(r.fuel_temp_exact, phys.TEMP_FLOOR_C)
+        self.assertLessEqual(r.fuel_temp_exact, phys.TEMP_CEILING_C)
 
     def test_rod_drive_is_rate_limited_and_stuck_rods_do_not_move(self):
-        pos = phys.drive_rod(0.0, 100.0, 0.05, False)
-        self.assertAlmostEqual(pos, phys.MAX_ROD_RATE_PCT_S * 0.05)
-        self.assertEqual(phys.drive_rod(40.0, 100.0, 0.05, True), 40.0)
-        self.assertAlmostEqual(phys.drive_rod(40.0, 40.2, 0.05, False), 40.2)
+        pos = phys.drive_rod(0, 100, phys.PHYSICS_DT, False)
+        self.assertEqual(pos, phys.MAX_ROD_RATE_PCT_S * phys.PHYSICS_DT)
+        self.assertEqual(phys.drive_rod(40, 100, phys.PHYSICS_DT, True), 40)
+        self.assertEqual(phys.drive_rod(40, phys.xm.from_decimal("40.2"),
+                                        phys.PHYSICS_DT, False),
+                         phys.xm.from_decimal("40.2"))
 
     def test_decay_heat_decays(self):
-        self.assertAlmostEqual(phys.decay_heat_pct(100.0, 0.0, 7.0, 130.0), 7.0)
-        self.assertAlmostEqual(phys.decay_heat_pct(100.0, 130.0, 7.0, 130.0),
-                               7.0 / math.e, places=6)
-        self.assertLess(phys.decay_heat_pct(100.0, 600.0, 7.0, 130.0), 0.07)
+        self.assertEqual(phys.decay_heat_pct(100, 0, 7, 130), 7)
+        one_tau = phys.decay_heat_pct(100, 130, 7, 130)
+        self.assertEqual(one_tau, 7 * phys.xm.exp_rat(phys.xm.from_decimal("-1")))
+        self.assertLess(phys.decay_heat_pct(100, 600, 7, 130),
+                        phys.xm.from_decimal("0.07"))
 
 
 # ==========================================================================
@@ -688,14 +691,14 @@ class TestReactorHost(unittest.TestCase):
         r = self.reply(self.session(), {"cmd": "hello"})
         self.assertTrue(r["ok"])
         self.assertEqual(r["proto"], host.PROTO_VERSION)
-        self.assertEqual(r["dt"], phys.PHYSICS_DT)
+        self.assertEqual(r["dt"], float(phys.PHYSICS_DT))
         self.assertEqual(r["grid"], host.GRID_N)
 
     def test_tick_advances_time_and_returns_history(self):
         s = self.session()
         r = self.reply(s, {"cmd": "tick", "steps": 10, "rod_target_a": 50,
                            "rod_target_b": 50})
-        self.assertAlmostEqual(r["t"], 10 * phys.PHYSICS_DT)
+        self.assertEqual(r["t"], 10 * float(phys.PHYSICS_DT))
         self.assertEqual(len(r["history"]), 10)
         self.assertEqual(r["peak"]["n"], host.GRID_N)
 
@@ -768,7 +771,7 @@ class TestReactorHost(unittest.TestCase):
         self.assertEqual(r["t"], 0.0)
         self.assertEqual(r["rod_a"], 0.0)
         self.assertFalse(r["scram"])
-        self.assertAlmostEqual(r["fuel_temp_c"], phys.T_COLD_C)
+        self.assertEqual(r["fuel_temp_c"], float(phys.T_COLD_C))
 
     def test_quit_stops_the_session(self):
         s = self.session()

@@ -47,7 +47,6 @@ sys.path.insert(0, str(ROOT / "tools"))
 problems: list[str] = []
 notes: list[str] = []
 
-TOLERANCE = 1e-12
 
 # Constants that exist in only one runtime for a good reason.
 PHYSICS_EXEMPT = {
@@ -89,41 +88,65 @@ def _array_const(text: str, name: str):
             if x.strip()]
 
 
+def _string_array(text: str, name: str):
+    m = re.search(r"%s\s*:?=\s*\[([^\]]*)\]" % name, text)
+    if not m:
+        return None
+    return re.findall(r'"([^"]*)"', m.group(1))
+
+
+def _int_array(text: str, name: str):
+    m = re.search(r"%s\s*:?=\s*\[([^\]]*)\]" % name, text)
+    if not m:
+        return None
+    return [int(x) for x in m.group(1).replace("\n", " ").split(",") if x.strip()]
+
+
 def check_physics() -> None:
     py_text = read(REF / "reactor_physics.py")
     gd_text = read(GD / "reactor_physics.gd")
     if not py_text or not gd_text:
         return
-    py = _numbers(py_text, _PY_CONST)
-    gd = _numbers(gd_text, _GD_CONST)
 
-    shared = (set(py) | set(gd)) - PHYSICS_EXEMPT
-    for name in sorted(shared):
-        if name not in py:
-            problems.append("physics: %s is in GDScript but not the reference"
-                            % name)
-        elif name not in gd:
-            problems.append("physics: %s is in the reference but not GDScript"
-                            % name)
-        elif abs(py[name] - gd[name]) > TOLERANCE * max(1.0, abs(py[name])):
-            problems.append("physics: %s differs -- reference %r vs gdscript %r"
-                            % (name, py[name], gd[name]))
-
-    for name in ("BETA_I", "LAMBDA_I"):
-        a = _array_const(py_text, name)
-        b = _array_const(gd_text, name)
+    for name in ("BETA_I_TEXT", "LAMBDA_I_TEXT"):
+        a = _string_array(py_text, name)
+        b = _string_array(gd_text, name)
         if a is None or b is None:
             problems.append("physics: %s not found in both cores" % name)
         elif a != b:
             problems.append("physics: %s differs\n      reference %s\n"
                             "      gdscript  %s" % (name, a, b))
 
-    beta = _array_const(py_text, "BETA_I")
-    if beta is not None and "BETA_TOTAL" in gd:
-        if abs(sum(beta) - gd["BETA_TOTAL"]) > 1e-9:
-            problems.append("physics: BETA_TOTAL is %r in GDScript but "
-                            "sum(BETA_I) is %r" % (gd["BETA_TOTAL"], sum(beta)))
-    notes.append("physics: %d shared constants compared" % len(shared))
+    for name in ("BETA_I_INT", "LAMBDA_I_INT"):
+        a = _int_array(py_text, name)
+        b = _int_array(gd_text, name)
+        if a is None or b is None:
+            problems.append("physics: %s not found in both cores" % name)
+        elif a != b:
+            problems.append("physics: %s differs\n      reference %s\n"
+                            "      gdscript  %s" % (name, a, b))
+
+    py_beta = _int_array(py_text, "BETA_I_INT")
+    gd_total = re.search(r"BETA_TOTAL_INT\s*:?=\s*(\d+)", gd_text)
+    if py_beta is not None and gd_total:
+        if sum(py_beta) != int(gd_total.group(1)):
+            problems.append("physics: BETA_TOTAL_INT is %s in GDScript but "
+                            "sum(BETA_I_INT) is %s"
+                            % (gd_total.group(1), sum(py_beta)))
+
+    for name, py_pat, gd_pat in (
+            ("NS", r"^NS = (\d+)", r"const NS := (\d+)"),
+            ("TS", r"^TS = (\d+)", r"const TS := (\d+)"),
+            ("PHYSICS_HZ", r"^PHYSICS_HZ = (\d+)", r"const PHYSICS_HZ := (\d+)"),
+    ):
+        pm = re.search(py_pat, py_text, re.MULTILINE)
+        gm = re.search(gd_pat, gd_text)
+        if not pm or not gm:
+            problems.append("physics: %s missing from one core" % name)
+        elif pm.group(1) != gm.group(1):
+            problems.append("physics: %s differs -- reference %s vs gdscript %s"
+                            % (name, pm.group(1), gm.group(1)))
+    notes.append("physics: exact decimal and integer constants compared")
 
 
 # --------------------------------------------------------------------------

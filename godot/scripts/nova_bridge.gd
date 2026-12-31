@@ -51,17 +51,17 @@ var vm_ready := false      # NOT "ready" -- that shadows Node's own `ready` sign
 var error := ""
 var backend_label := "GODOT / NovaLang"
 
-var t := 0.0
+var t_ms := 0
 var step_count := 0
 
-var rod_a := 0.0
-var rod_b := 0.0
-var rod_target_a := 0.0
-var rod_target_b := 0.0
+var rod_a: Dictionary = {}
+var rod_b: Dictionary = {}
+var rod_target_a: Dictionary = {}
+var rod_target_b: Dictionary = {}
 
 var scram := false
-var scram_t := 0.0
-var flux_at_scram := 0.0
+var scram_t_ms := 0
+var flux_at_scram: Dictionary = {}
 
 var game_over := false
 var victory := false
@@ -70,9 +70,9 @@ var state_name := "STARTUP"
 var alarm_level := 0
 var alarm_text := ""
 
-var flow_frac := 1.0
-var load_frac := 1.0
-var xenon_pcm := 0.0
+var flow_frac: Dictionary = {}
+var load_frac: Dictionary = {}
+var xenon_pcm: Dictionary = {}
 var stuck_bank := ""
 
 ## Manual operator override for flow_frac/load_frac -- -1.0 means "hands
@@ -281,16 +281,16 @@ func reset(seed_value: int = 0) -> Dictionary:
 			error = "NovaLang: " + vm.error
 			vm_ready = false
 
-	t = 0.0
+	t_ms = 0
 	step_count = 0
-	rod_a = 0.0
-	rod_b = 0.0
-	rod_target_a = 0.0
-	rod_target_b = 0.0
+	rod_a = ExactMath.rat(0, 1)
+	rod_b = ExactMath.rat(0, 1)
+	rod_target_a = ExactMath.rat(0, 1)
+	rod_target_b = ExactMath.rat(0, 1)
 
 	scram = false
-	scram_t = 0.0
-	flux_at_scram = 0.0
+	scram_t_ms = 0
+	flux_at_scram = ExactMath.rat(0, 1)
 
 	game_over = false
 	victory = false
@@ -303,9 +303,9 @@ func reset(seed_value: int = 0) -> Dictionary:
 	scram_reason = ""
 	trip_reset = false
 
-	flow_frac = 1.0
-	load_frac = 1.0
-	xenon_pcm = 0.0
+	flow_frac = ExactMath.rat(1, 1)
+	load_frac = ExactMath.rat(1, 1)
+	xenon_pcm = ExactMath.rat(0, 1)
 	stuck_bank = ""
 	manual_flow_override = -1.0
 	manual_load_override = -1.0
@@ -326,8 +326,10 @@ func tick(steps: int, target_a: float, target_b: float,
 	history.clear()
 
 	if not game_over and not scram:
-		rod_target_a = clampf(target_a, 0.0, 100.0)
-		rod_target_b = clampf(target_b, 0.0, 100.0)
+		rod_target_a = ExactMath.clamp_rat(ReactorCore.as_rat(target_a),
+				ExactMath.rat(0, 1), ExactMath.rat(100, 1))
+		rod_target_b = ExactMath.clamp_rat(ReactorCore.as_rat(target_b),
+				ExactMath.rat(0, 1), ExactMath.rat(100, 1))
 
 	for i in range(steps):
 		_substep(ReactorCore.PHYSICS_DT, operator_scram and i == 0,
@@ -337,17 +339,18 @@ func tick(steps: int, target_a: float, target_b: float,
 
 
 func _substep(dt: float, operator_scram: bool, faults_enabled: bool) -> void:
-	t += dt
+	t_ms += ReactorCore.TIME_MS_PER_STEP
 	step_count += 1
 
 	# 1. Rod drives -- finite speed, and a seized bank does not move.
-	rod_a = ReactorCore.drive_rod(rod_a, rod_target_a, dt, stuck_bank == "A")
-	rod_b = ReactorCore.drive_rod(rod_b, rod_target_b, dt, stuck_bank == "B")
+	rod_a = ReactorCore.drive_rod(rod_a, rod_target_a, ExactMath.rat_from_decimal("0.05"), stuck_bank == "A")
+	rod_b = ReactorCore.drive_rod(rod_b, rod_target_b, ExactMath.rat_from_decimal("0.05"), stuck_bank == "B")
 
 	# 2. Decay heat keeps the core warm long after the rods are in.
-	var decay := 0.0
+	var decay: Dictionary = ExactMath.rat(0, 1)
 	if scram:
-		decay = ReactorCore.decay_heat_pct(flux_at_scram, t - scram_t,
+		var elapsed := ExactMath.rat_div(ExactMath.rat(t_ms - scram_t_ms, 1), ExactMath.rat(1000, 1))
+		decay = ReactorCore.decay_heat_pct(flux_at_scram, elapsed,
 				DECAY_HEAT_INITIAL_FRAC, DECAY_HEAT_TAU_S)
 
 	# 3. Integrate the core.
@@ -367,20 +370,20 @@ func _substep(dt: float, operator_scram: bool, faults_enabled: bool) -> void:
 	alarm_text = ""
 
 	var inputs := {
-		"t": t,
+		"t": _bound(t_exact()),
 		"flux_pct": core.flux_percent(),
 		"fuel_temp_c": core.fuel_temp(),
 		"mod_temp_c": core.mod_temp(),
 		"out_temp_c": core.out_temp(),
 		"pressure_mpa": core.pressure(),
-		"reactivity_pcm": core.reactivity_pcm,
-		"decay_heat_pct": decay,
-		"rod_a": rod_a,
-		"rod_b": rod_b,
-		"rod_target_a": rod_target_a,
-		"rod_target_b": rod_target_b,
+		"reactivity_pcm": core.reactivity_pcm_float(),
+		"decay_heat_pct": _bound(decay),
+		"rod_a": _bound(rod_a),
+		"rod_b": _bound(rod_b),
+		"rod_target_a": _bound(rod_target_a),
+		"rod_target_b": _bound(rod_target_b),
 		"scram": scram,
-		"scram_elapsed": (t - scram_t) if scram else 0.0,
+		"scram_elapsed": _bound(scram_elapsed_exact()),
 		"operator_scram": operator_scram,
 		"game_over": game_over,
 		"victory": victory,
@@ -404,8 +407,8 @@ func _substep(dt: float, operator_scram: bool, faults_enabled: bool) -> void:
 		engine_error.emit(error)
 		return
 
-	flow_frac = float(vm.get_global("flow_frac", 1.0))
-	load_frac = float(vm.get_global("load_frac", 1.0))
+	flow_frac = ReactorCore.as_rat(vm.get_global("flow_frac", 1.0))
+	load_frac = ReactorCore.as_rat(vm.get_global("load_frac", 1.0))
 
 	# Electrical output, not neutron flux: neutron flux is fission power
 	# only, but the heat actually available to make steam is fission
@@ -415,16 +418,21 @@ func _substep(dt: float, operator_scram: bool, faults_enabled: bool) -> void:
 	# 150 % of nameplate just because the core is running a spike), and
 	# still zeroed by a tripped turbine or stalled coolant flow, because
 	# heat nobody is carrying to a spinning generator earns nothing.
-	var thermal_pct := core.flux_percent() + decay
-	power_pct = clampf(thermal_pct, 0.0, 100.0) * flow_frac * load_frac
-	revenue_usd += (power_pct / 100.0) * RATED_ELECTRICAL_MW * PRICE_PER_MWH * (dt / 3600.0)
+	var thermal := ExactMath.rat_add(core.flux_percent_exact(), decay)
+	thermal = ExactMath.clamp_rat(thermal, ExactMath.rat(0, 1), ExactMath.rat(100, 1))
+	var power := ExactMath.rat_mul(ExactMath.rat_mul(thermal, flow_frac), load_frac)
+	power_pct = _bound(power)
+	# revenue += power/100 * 1000 MW * 45 $/MWh * 0.05/3600 h
+	#         = power * 45 / 7200 = power / 160
+	var earned := ExactMath.rat_div(power, ExactMath.rat(160, 1))
+	revenue_usd = _bound(ExactMath.rat_add(ReactorCore.as_rat(revenue_usd), earned))
 
-	xenon_pcm = float(vm.get_global("xenon_pcm", 0.0))
+	xenon_pcm = ReactorCore.as_rat(vm.get_global("xenon_pcm", 0.0))
 	stuck_bank = String(vm.get_global("stuck_bank", ""))
 	state_name = String(vm.get_global("state", "STARTUP"))
 	# NovaLang may drive the rods itself (the optional autopilot rule).
-	rod_target_a = float(vm.get_global("rod_target_a", rod_target_a))
-	rod_target_b = float(vm.get_global("rod_target_b", rod_target_b))
+	rod_target_a = ReactorCore.as_rat(vm.get_global("rod_target_a", _bound(rod_target_a)))
+	rod_target_b = ReactorCore.as_rat(vm.get_global("rod_target_b", _bound(rod_target_b)))
 
 	if scram_requested and not scram:
 		_latch_scram()
@@ -448,15 +456,15 @@ func _substep(dt: float, operator_scram: bool, faults_enabled: bool) -> void:
 ## injector), so a scram is never fully inert -- just possibly not
 ## enough on its own.
 func _latch_scram() -> void:
-	flux_at_scram = core.flux_percent()
+	flux_at_scram = core.flux_percent_exact()
 	scram = true
-	scram_t = t
+	scram_t_ms = t_ms
 	if stuck_bank != "A":
-		rod_a = 0.0
+		rod_a = ExactMath.rat(0, 1)
 	if stuck_bank != "B":
-		rod_b = 0.0
-	rod_target_a = 0.0
-	rod_target_b = 0.0
+		rod_b = ExactMath.rat(0, 1)
+	rod_target_a = ExactMath.rat(0, 1)
+	rod_target_b = ExactMath.rat(0, 1)
 
 
 ## Two scalars and an amplitude are all the GPU needs to draw the whole
@@ -464,11 +472,30 @@ func _latch_scram() -> void:
 ## bank; losing flow pushes the hot spot toward the outlet.
 func _peaking() -> Dictionary:
 	return {
-		"tilt_x": clampf((rod_a - rod_b) / 100.0, -1.0, 1.0),
-		"tilt_y": clampf((1.0 - flow_frac) * 0.6, -1.0, 1.0),
+		"tilt_x": _bound(ExactMath.clamp_rat(
+				ExactMath.rat_div(ExactMath.rat_sub(rod_a, rod_b), ExactMath.rat(100, 1)),
+				ExactMath.rat(-1, 1), ExactMath.rat(1, 1))),
+		"tilt_y": _bound(ExactMath.clamp_rat(
+				ExactMath.rat_mul(ExactMath.rat_sub(ExactMath.rat(1, 1), flow_frac),
+						ExactMath.rat_from_decimal("0.6")),
+				ExactMath.rat(-1, 1), ExactMath.rat(1, 1))),
 		"amp": 0.65,
 		"n": GRID_N,
 	}
+
+
+func t_exact() -> Dictionary:
+	return ExactMath.rat_div(ExactMath.rat(t_ms, 1), ExactMath.rat(1000, 1))
+
+
+func scram_elapsed_exact() -> Dictionary:
+	if not scram:
+		return ExactMath.rat(0, 1)
+	return ExactMath.rat_div(ExactMath.rat(t_ms - scram_t_ms, 1), ExactMath.rat(1000, 1))
+
+
+func _bound(value: Dictionary) -> float:
+	return ExactMath.rat_to_boundary_float(value)
 
 
 func snapshot() -> Dictionary:
@@ -487,26 +514,32 @@ func snapshot() -> Dictionary:
 
 	return {
 		"ok": error == "",
-		"t": t,
+		"t": _bound(t_exact()),
+		"t_text": ExactMath.decimal_places(t_exact(), 3),
 		"steps": step_count,
 		"flux_pct": core.flux_percent(),
+		"flux_pct_text": ExactMath.decimal_places(core.flux_percent_exact(), 12),
 		"fuel_temp_c": core.fuel_temp(),
+		"fuel_temp_c_text": ExactMath.decimal_places(core.fuel_temp_exact(), 12),
 		"mod_temp_c": core.mod_temp(),
 		"out_temp_c": core.out_temp(),
 		"pressure_mpa": core.pressure(),
-		"reactivity_pcm": core.reactivity_pcm,
-		"rod_a": rod_a,
-		"rod_b": rod_b,
-		"rod_target_a": rod_target_a,
-		"rod_target_b": rod_target_b,
-		"flow_frac": flow_frac,
-		"load_frac": load_frac,
+		"pressure_mpa_text": ExactMath.decimal_places(core.pressure_exact(), 12),
+		"reactivity_pcm": core.reactivity_pcm_float(),
+		"reactivity_pcm_text": ExactMath.decimal_places(core.reactivity_pcm, 12),
+		"rod_a": _bound(rod_a),
+		"rod_a_text": ExactMath.decimal_places(rod_a, 6),
+		"rod_b": _bound(rod_b),
+		"rod_target_a": _bound(rod_target_a),
+		"rod_target_b": _bound(rod_target_b),
+		"flow_frac": _bound(flow_frac),
+		"load_frac": _bound(load_frac),
 		"power_pct": power_pct,
 		"revenue_usd": revenue_usd,
-		"xenon_pcm": xenon_pcm,
+		"xenon_pcm": _bound(xenon_pcm),
 		"stuck_bank": stuck_bank,
 		"scram": scram,
-		"scram_elapsed": (t - scram_t) if scram else 0.0,
+		"scram_elapsed": _bound(scram_elapsed_exact()),
 		"state": state_name,
 		"alarm_level": alarm_level,
 		"alarm_text": alarm_text,

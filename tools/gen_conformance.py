@@ -177,12 +177,12 @@ def reactor_trace(steps: int = 900) -> dict:
         if i % 25 == 0 or snap["events"]:
             frames.append({
                 "i": i,
-                "t": round(snap["t"], 9),
-                "flux_pct": snap["flux_pct"],
-                "fuel_temp_c": snap["fuel_temp_c"],
-                "pressure_mpa": snap["pressure_mpa"],
-                "reactivity_pcm": snap["reactivity_pcm"],
-                "rod_a": snap["rod_a"],
+                "t": snap["t_text"],
+                "flux_pct": snap["flux_pct_text"],
+                "fuel_temp_c": snap["fuel_temp_c_text"],
+                "pressure_mpa": snap["pressure_mpa_text"],
+                "reactivity_pcm": snap["reactivity_pcm_text"],
+                "rod_a": snap["rod_a_text"],
                 "state": snap["state"],
                 "scram": snap["scram"],
                 "alarm_level": snap["alarm_level"],

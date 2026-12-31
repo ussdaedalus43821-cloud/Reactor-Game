@@ -24,12 +24,10 @@ extends SceneTree
 ##
 ##     godot --headless --path godot --script res://scripts/nova/parity_check.gd
 ##
-## Floats are compared with a relative tolerance: both runtimes use IEEE-754
-## doubles and the same operation order, so they agree far inside it, but
-## an exact bit compare would be a brittle promise to make.
+## Reactor-trace numbers are exact decimal strings produced by the integer
+## physics core. The comparison is string equality, not a float tolerance.
 
 const CONFORMANCE := "res://scripts/nova/conformance.json"
-const FLOAT_TOLERANCE := 1e-9
 
 var failures: Array = []
 var checked := 0
@@ -193,22 +191,21 @@ func _check_reactor_trace(trace: Dictionary) -> void:
 
 
 func _compare_frame(want: Dictionary, got: Dictionary, index: int) -> void:
-	var label := "reactor frame %d (t=%s)" % [index, String(want["t"])]
+	var label := "reactor frame %d (t=%s)" % [index, str(want["t"])]
 	for key in ["flux_pct", "fuel_temp_c", "pressure_mpa", "reactivity_pcm",
 			"rod_a", "t"]:
-		var a := float(want[key])
-		var b := float(got[key])
-		if not _close(a, b):
-			_fail(label, key, a, b)
+		var got_key: String = "t_text" if key == "t" else key + "_text"
+		if str(want[key]) != str(got[got_key]):
+			_fail(label, key, want[key], got[got_key])
 			return
-	for key in ["state", "scram", "alarm_level"]:
-		if String(want[key]) != String(got[key]):
-			_fail(label, key, want[key], got[key])
-			return
+	if str(want["state"]) != str(got["state"]):
+		_fail(label, "state", want["state"], got["state"])
+		return
+	if bool(want["scram"]) != bool(got["scram"]):
+		_fail(label, "scram", want["scram"], got["scram"])
+		return
+	if int(want["alarm_level"]) != int(got["alarm_level"]):
+		_fail(label, "alarm_level", want["alarm_level"], got["alarm_level"])
+		return
 	if not _same_string_list(got["events"], want["events"]):
 		_fail(label, "events", want["events"], got["events"])
-
-
-static func _close(a: float, b: float) -> bool:
-	var scale := maxf(1.0, maxf(absf(a), absf(b)))
-	return absf(a - b) <= FLOAT_TOLERANCE * scale
