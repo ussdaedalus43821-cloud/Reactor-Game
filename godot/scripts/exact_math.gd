@@ -178,6 +178,7 @@ static func bi_mul(a: Dictionary, b: Dictionary) -> Dictionary:
 
 
 static func bi_mul_int(a: Dictionary, m: int) -> Dictionary:
+	# m may exceed one limb (scales such as 1e18), so multiply through bi_mul.
 	return bi_mul(a, bi_from_int(m))
 
 
@@ -209,7 +210,7 @@ static func _shift_left_bits(a: Dictionary, bits: int) -> Dictionary:
 
 
 static func _divmod_abs(a: Dictionary, b: Dictionary) -> Array:
-	# Restoring binary division. |a| / |b|, b != 0.
+	# Base-BASE schoolbook division. |a| / |b|, b != 0.
 	if bi_cmp_abs(a, b) < 0:
 		return [bi_zero(), bi_abs(a)]
 	var dividend := bi_abs(a)
@@ -217,24 +218,33 @@ static func _divmod_abs(a: Dictionary, b: Dictionary) -> Array:
 	if divisor["limbs"].size() == 1:
 		var small := bi_divmod_small(dividend, int(divisor["limbs"][0]))
 		return [small[0], bi_from_int(int(small[1]))]
+	var n: int = dividend["limbs"].size()
+	var quot_limbs: Array = []
+	quot_limbs.resize(n)
+	for i in range(n):
+		quot_limbs[i] = 0
 	var rem := bi_zero()
-	var bits := _bits_msb(dividend)
-	var qbits: Array = []
-	for bit in bits:
-		rem = bi_mul_int(rem, 2)
-		if bit:
-			rem = bi_add(rem, bi_from_int(1))
-		if bi_cmp(rem, divisor) >= 0:
-			rem = bi_sub(rem, divisor)
-			qbits.append(1)
-		else:
-			qbits.append(0)
-	var quot := bi_zero()
-	for bit in qbits:
-		quot = bi_mul_int(quot, 2)
-		if bit:
-			quot = bi_add(quot, bi_from_int(1))
-	return [bi_norm(quot), bi_norm(rem)]
+	for i in range(n - 1, -1, -1):
+		rem = bi_mul_int(rem, BASE)
+		rem = bi_add(rem, bi_from_int(int(dividend["limbs"][i])))
+		if bi_cmp_abs(rem, divisor) < 0:
+			continue
+		# Binary search the quotient digit. Each probe is one multiply.
+		var lo := 1
+		var hi := BASE - 1
+		var qhat := 1
+		while lo <= hi:
+			var mid := (lo + hi) / 2
+			var prod := bi_mul_int(divisor, mid)
+			var cmp := bi_cmp_abs(prod, rem)
+			if cmp <= 0:
+				qhat = mid
+				lo = mid + 1
+			else:
+				hi = mid - 1
+		rem = bi_sub(rem, bi_mul_int(divisor, qhat))
+		quot_limbs[i] = qhat
+	return [bi_norm({"sign": 1, "limbs": quot_limbs}), bi_norm(rem)]
 
 
 static func _bits_msb(a: Dictionary) -> Array:
@@ -332,6 +342,17 @@ static func bi_divmod(a: Dictionary, b: Dictionary) -> Array:
 	return [bi_norm(q), bi_norm(r)]
 
 
+static func bi_shr1(a: Dictionary) -> Dictionary:
+	# Divide a non-negative bigint by 2. BASE is even, so the carry is one bit.
+	var limbs: Array = (a["limbs"] as Array).duplicate()
+	var carry := 0
+	for i in range(limbs.size() - 1, -1, -1):
+		var cur := int(limbs[i]) + carry * BASE
+		limbs[i] = cur / 2
+		carry = cur % 2
+	return bi_norm({"sign": 1, "limbs": limbs})
+
+
 static func bi_gcd(a: Dictionary, b: Dictionary) -> Dictionary:
 	# Stein binary GCD: shifts and subtracts, no division.
 	var x := bi_abs(a)
@@ -345,8 +366,8 @@ static func bi_gcd(a: Dictionary, b: Dictionary) -> Dictionary:
 		var lx: Array = x["limbs"]
 		var ly: Array = y["limbs"]
 		if int(lx[0]) % 2 == 0 and int(ly[0]) % 2 == 0:
-			x = bi_divmod_small(x, 2)[0]
-			y = bi_divmod_small(y, 2)[0]
+			x = bi_shr1(x)
+			y = bi_shr1(y)
 			shift += 1
 		else:
 			break
@@ -354,13 +375,13 @@ static func bi_gcd(a: Dictionary, b: Dictionary) -> Dictionary:
 		var lx2: Array = x["limbs"]
 		if int(lx2[0]) % 2 == 1:
 			break
-		x = bi_divmod_small(x, 2)[0]
+		x = bi_shr1(x)
 	while not bi_is_zero(y):
 		while true:
 			var ly2: Array = y["limbs"]
 			if int(ly2[0]) % 2 == 1:
 				break
-			y = bi_divmod_small(y, 2)[0]
+			y = bi_shr1(y)
 		if bi_cmp(x, y) > 0:
 			var tmp := x
 			x = y
@@ -411,6 +432,19 @@ static func rat(num, den = 1) -> Dictionary:
 	else:
 		d = bi_from_int(int(den))
 	return rat_norm(n, d)
+
+
+static func rat_orient(num: Dictionary, den: Dictionary) -> Dictionary:
+	# Keep the denominator positive without reducing. Used between reductions.
+	if bi_is_zero(den):
+		push_error("rational denominator is zero")
+		return {"num": bi_zero(), "den": bi_from_int(1)}
+	if int(den["sign"]) < 0:
+		num = bi_neg(num)
+		den = bi_neg(den)
+	if bi_is_zero(num):
+		return {"num": bi_zero(), "den": bi_from_int(1)}
+	return {"num": bi_norm(num), "den": bi_norm(den)}
 
 
 static func rat_norm(num: Dictionary, den: Dictionary) -> Dictionary:
@@ -511,24 +545,32 @@ static func bi_pow10(n: int) -> Dictionary:
 	return out
 
 
+static func rat_reduce_if_wide(r: Dictionary) -> Dictionary:
+	var nlimbs: int = r["num"]["limbs"].size()
+	var dlimbs: int = r["den"]["limbs"].size()
+	if nlimbs > 24 or dlimbs > 24:
+		return rat_norm(r["num"], r["den"])
+	return r
+
+
 static func rat_add(a: Dictionary, b: Dictionary) -> Dictionary:
 	var num := bi_add(bi_mul(a["num"], b["den"]), bi_mul(b["num"], a["den"]))
 	var den := bi_mul(a["den"], b["den"])
-	return rat_norm(num, den)
+	return rat_reduce_if_wide(rat_orient(num, den))
 
 
 static func rat_sub(a: Dictionary, b: Dictionary) -> Dictionary:
 	var num := bi_sub(bi_mul(a["num"], b["den"]), bi_mul(b["num"], a["den"]))
 	var den := bi_mul(a["den"], b["den"])
-	return rat_norm(num, den)
+	return rat_reduce_if_wide(rat_orient(num, den))
 
 
 static func rat_mul(a: Dictionary, b: Dictionary) -> Dictionary:
-	return rat_norm(bi_mul(a["num"], b["num"]), bi_mul(a["den"], b["den"]))
+	return rat_reduce_if_wide(rat_orient(bi_mul(a["num"], b["num"]), bi_mul(a["den"], b["den"])))
 
 
 static func rat_div(a: Dictionary, b: Dictionary) -> Dictionary:
-	return rat_norm(bi_mul(a["num"], b["den"]), bi_mul(a["den"], b["num"]))
+	return rat_reduce_if_wide(rat_orient(bi_mul(a["num"], b["den"]), bi_mul(a["den"], b["num"])))
 
 
 static func rat_neg(a: Dictionary) -> Dictionary:

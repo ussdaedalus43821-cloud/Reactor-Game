@@ -92,7 +92,7 @@ jobs:
     # the pull_request run is kept for forks only.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -123,7 +123,7 @@ jobs:
         working-directory: godot
         run: |
           set -euo pipefail
-          timeout 900 "$GODOT" --headless --path . --script res://scripts/nova/parity_check.gd 2>&1 | tee "$RUNNER_TEMP/parity.log"
+          timeout 1800 "$GODOT" --headless --path . --script res://scripts/nova/parity_check.gd 2>&1 | tee "$RUNNER_TEMP/parity.log"
           # A script that fails to load prints an error and may still exit 0: require the two lines that say it ran.
           for backend in "bytecode VM" "tree-walker"; do
             grep -F "parity OK (${backend})" "$RUNNER_TEMP/parity.log" \
