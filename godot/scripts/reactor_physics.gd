@@ -20,6 +20,13 @@ const BETA_I_INT := [215000, 1424000, 1274000, 2568000, 748000, 273000]
 const LAMBDA_I_INT := [12400, 30500, 111000, 301000, 1140000, 3010000]
 const BETA_TOTAL_INT := 6502000
 
+## Prompt-neutron generation time, as 1e11 * Lambda. TEMPORARY STAND-IN,
+## NOT THE REAL VALUE: 0.001 s, against a real 0.00002 s. The real value
+## needs 16 to 256 RK4 substeps per 0.05 s step, too slow for GDScript.
+## PLAN: move to the real value when this core moves into the C++
+## GDExtension plugin. See LAMBDA_STAR in reference/reactor_physics.py.
+const LAMBDA_DIV := 100000000
+
 const PHYSICS_DT := 0.05
 const PHYSICS_HZ := 20
 const TIME_MS_PER_STEP := 50
@@ -44,13 +51,12 @@ const MIN_N_W := 10000
 const MAX_SUBSTEP_NUM := 1
 const MAX_SUBSTEP_DEN := 20
 const MAX_SPLIT_DEPTH := 12
-const STIFF_RATE_BASE_UPCM := 4000000000
-const STIFF_COUPLING_DEN := 10
+const STIFF_RATE_BASE := 4
 
 # Range limits in working units, as decimal strings for the wide integers:
-# n <= 1e5, each precursor <= 1e6, |temperature| <= 1e5 degC.
+# n <= 1e5, each precursor <= 5e6, |temperature| <= 1e5 degC.
 const N_LIMIT_W_TEXT := "100000000000000000000000"
-const C_LIMIT_W_TEXT := "1000000000000000000000000"
+const C_LIMIT_W_TEXT := "5000000000000000000000000"
 const T_LIMIT_W_TEXT := "100000000000000000"
 
 var stored: Array = []
@@ -77,7 +83,7 @@ func reset() -> void:
 	var n_w := ExactMath.w_from_int(NW / 1000000)
 	var y: Array = [n_w]
 	for i in range(6):
-		var produced := ExactMath.w_mul_div(n_w, BETA_UPCM[i], 1000000000)
+		var produced := ExactMath.w_mul_div(n_w, BETA_UPCM[i], LAMBDA_DIV)
 		y.append(ExactMath.w_mul_div(produced, LAMBDA_DEN, LAMBDA_NUM[i]))
 	var cold := ExactMath.w_from_int(270 * TW)
 	y.append(cold)
@@ -315,14 +321,14 @@ func _derivs(y: Array) -> Array:
 	var mod: Array = y[8]
 	var out_t: Array = y[9]
 	var rho := _rho_upcm(fuel, mod)
-	var dn := ExactMath.w_mul_div(n, rho - BETA_TOTAL_UPCM, 1000000000)
+	var dn := ExactMath.w_mul_div(n, rho - BETA_TOTAL_UPCM, LAMBDA_DIV)
 	for i in range(6):
 		dn = ExactMath.w_add(dn, ExactMath.w_mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN))
 	var result: Array = [dn]
 	for i in range(9):
 		result.append(ExactMath.w_zero())
 	for i in range(6):
-		var produced := ExactMath.w_mul_div(n, BETA_UPCM[i], 1000000000)
+		var produced := ExactMath.w_mul_div(n, BETA_UPCM[i], LAMBDA_DIV)
 		var decayed := ExactMath.w_mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN)
 		result[1 + i] = ExactMath.w_sub(produced, decayed)
 
@@ -408,13 +414,16 @@ func _hold_at_limits(y: Array) -> bool:
 ## Integer stability test for an RK4 substep of h_num/h_den seconds.
 func _stable(y: Array, h_num: int, h_den: int) -> bool:
 	var rho := _rho_upcm(y[7], y[8])
-	var rate := absi(rho - BETA_TOTAL_UPCM) + STIFF_RATE_BASE_UPCM
+	var rate := absi(rho - BETA_TOTAL_UPCM) + STIFF_RATE_BASE * LAMBDA_DIV
 	if ExactMath.w_cmp_signed(ExactMath.w_mul_int(ExactMath.w_from_int(rate), h_num),
-			ExactMath.w_mul_int(ExactMath.w_from_int(h_den), 1000000000)) > 0:
+			ExactMath.w_mul_int(ExactMath.w_from_int(h_den), LAMBDA_DIV)) > 0:
 		return false
+	# h_num^2 * n_w * 100 <= h_den^2 * LAMBDA_DIV * (NW / 1e6)
 	var n_w: Array = y[0] if int(y[0][0]) > 0 else ExactMath.w_zero()
-	var lhs := ExactMath.w_mul_int(n_w, h_num * h_num)
-	var rhs := ExactMath.w_mul_int(ExactMath.w_from_int(h_den * h_den * STIFF_COUPLING_DEN), NW)
+	var lhs := ExactMath.w_mul_int(ExactMath.w_mul_int(n_w, h_num * h_num), 100)
+	var rhs := ExactMath.w_mul_int(
+			ExactMath.w_mul_int(ExactMath.w_from_int(h_den * h_den), LAMBDA_DIV),
+			NW / 1000000)
 	return ExactMath.w_cmp_signed(lhs, rhs) <= 0
 
 
@@ -541,9 +550,74 @@ static func drive_rod(position, target, dt, stuck: bool):
 	return ExactMath.rat(stepped, RS)
 
 
-static func decay_heat_pct(flux_pct_at_scram, seconds_since_scram, initial_frac, tau_s) -> Dictionary:
-	var frac := ExactMath.rat_div(as_rat(flux_pct_at_scram), ExactMath.rat(100, 1))
-	if ExactMath.rat_cmp(frac, ExactMath.rat(0, 1)) < 0:
-		frac = ExactMath.rat(0, 1)
-	var exponent := ExactMath.rat_neg(ExactMath.rat_div(as_rat(seconds_since_scram), as_rat(tau_s)))
-	return ExactMath.rat_mul(as_rat(initial_frac), ExactMath.rat_mul(frac, ExactMath.exp_rat(exponent)))
+# --------------------------------------------------------------------------
+# Decay heat after a SCRAM -- Way-Wigner, mirrors reference/reactor_physics.py
+#     P(t) / P0 = 0.0622 * (t^-0.2 - (t + T)^-0.2),  T = 365 days,
+# t counted from 1 s before the trip, t^-0.2 as an integer fifth root at
+# 1e-12, worked out for whole seconds and joined by straight lines.
+# --------------------------------------------------------------------------
+
+const DECAY_COEF_NUM := 622
+const DECAY_COEF_DEN := 10000
+const DECAY_T_OFFSET_MS := 1000
+const DECAY_T_OPERATE_MS := 31536000000
+const DECAY_SCALE := 1000000000000
+
+
+## Largest integer r with r^5 <= v, for v >= 0. Newton from 10^ceil(digits/5).
+static func iroot5(v: Dictionary) -> int:
+	if ExactMath.bi_cmp(v, ExactMath.bi_from_int(2)) < 0:
+		return ExactMath.bi_to_int_checked(v)
+	var digits := ExactMath.bi_to_string(v).length()
+	var r := 1
+	for _i in range((digits + 4) / 5):
+		r *= 10
+	while true:
+		var r_bi := ExactMath.bi_from_int(r)
+		var r4 := ExactMath.bi_mul(ExactMath.bi_mul(r_bi, r_bi), ExactMath.bi_mul(r_bi, r_bi))
+		var q := ExactMath.bi_to_int_checked(ExactMath.bi_divmod(v, r4)[0])
+		var nxt := (4 * r + q) / 5
+		if nxt >= r:
+			return r
+		r = nxt
+	return r
+
+
+static func _inv_fifth_root_ms(x_ms: int) -> int:
+	var num := ExactMath.bi_mul_int(ExactMath.bi_pow10(60), 1000)
+	return iroot5(ExactMath.bi_divmod(num, ExactMath.bi_from_int(x_ms))[0])
+
+
+static func decay_fraction_scaled(whole_s: int) -> int:
+	var t_ms := whole_s * 1000 + DECAY_T_OFFSET_MS
+	var r_now := _inv_fifth_root_ms(t_ms)
+	var r_then := _inv_fifth_root_ms(t_ms + DECAY_T_OPERATE_MS)
+	return ExactMath.round_half_up_int(
+			ExactMath.bi_from_int((r_now - r_then) * DECAY_COEF_NUM),
+			ExactMath.bi_from_int(DECAY_COEF_DEN))
+
+
+static var _decay_cache: Array = [-1, 0, 0]
+
+
+## Decay heat in percent of rated power, ms_since_scram after a trip from
+## flux_pct_at_scram percent.
+static func decay_heat_pct(flux_pct_at_scram, ms_since_scram: int) -> Dictionary:
+	var p0 := as_rat(flux_pct_at_scram)
+	if ExactMath.rat_cmp(p0, ExactMath.rat(0, 1)) < 0:
+		p0 = ExactMath.rat(0, 1)
+	var ms := maxi(0, ms_since_scram)
+	var k := ms / 1000
+	if int(_decay_cache[0]) != k:
+		_decay_cache[0] = k
+		_decay_cache[1] = decay_fraction_scaled(k)
+		_decay_cache[2] = decay_fraction_scaled(k + 1)
+	var f_k := int(_decay_cache[1])
+	var f_k1 := int(_decay_cache[2])
+	var within := ms - k * 1000
+	var frac := f_k + ExactMath.round_half_up_int(
+			ExactMath.bi_from_int((f_k1 - f_k) * within), ExactMath.bi_from_int(1000))
+	var out := ExactMath.round_half_up_int(
+			ExactMath.bi_mul(ExactMath.bi_from_int(as_micro(p0)), ExactMath.bi_from_int(frac)),
+			ExactMath.bi_from_int(DECAY_SCALE))
+	return ExactMath.rat(out, RS)

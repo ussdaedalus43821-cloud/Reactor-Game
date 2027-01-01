@@ -26,8 +26,6 @@ signal engine_error(message: String)
 
 const RULES_PATH := "reactor_rules.nova"      # relative to res://scripts/
 
-const DECAY_HEAT_INITIAL_FRAC := 7.0    # % of pre-trip power, just post-trip
-const DECAY_HEAT_TAU_S := 130.0
 const GRID_N := 10
 const MAX_STEPS_PER_TICK := 60
 const RANGE_LIMIT_EVENT := "PHYSICS RANGE LIMIT -- CORE VALUES HELD AT THEIR LIMITS"
@@ -352,9 +350,7 @@ func _substep(dt: float, operator_scram: bool, faults_enabled: bool) -> void:
 	# 2. Decay heat keeps the core warm long after the rods are in.
 	var decay: Dictionary = ExactMath.rat(0, 1)
 	if scram:
-		var elapsed := ExactMath.rat_div(ExactMath.rat(t_ms - scram_t_ms, 1), ExactMath.rat(1000, 1))
-		decay = ReactorCore.decay_heat_pct(flux_at_scram, elapsed,
-				DECAY_HEAT_INITIAL_FRAC, DECAY_HEAT_TAU_S)
+		decay = ReactorCore.decay_heat_pct(flux_at_scram, t_ms - scram_t_ms)
 
 	# 3. Integrate the core.
 	core.step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay)

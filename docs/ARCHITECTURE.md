@@ -221,13 +221,30 @@ ceiling, applied at every RK4 stage, is gone, because it was hiding
 instability rather than modelling anything. `conformance.json`'s
 `core_traces` pin the splits and the backstop integer for integer in Godot.
 
-**`LAMBDA_STAR = 0.01`.** The real prompt-neutron generation time of a
-thermal reactor is about 2×10⁻⁵ s. At a 0.05 s step that makes the kinetics
-equation far too stiff for explicit RK4 — stability needs `|dt·λ| < 2.785`,
-and the true value violates it by about a hundredfold. Lengthening the
-generation time keeps the six-group structure and the dynamics an operator
-feels, at a step the panel can run at. The honest alternative is an
-implicit integrator, which is a much larger change for a game.
+**`LAMBDA_STAR = 0.001` is a temporary stand-in, not the real value.** The
+real prompt-neutron generation time of a thermal reactor is about
+0.00002 s (`LAMBDA_STAR_REAL`). At that value the kinetics equation is far
+too stiff for explicit RK4 at a 0.05 s step: stability needs
+`|dt·λ| < 2.785`, so the step splitter would run 16 substeps per step at
+power and 256 with the rods in, much too slow for the GDScript core. 0.001 s
+(50 times the real value) costs nothing at power and 4 to 8 substeps while
+the rods are in. `test_post_scram_power_tracks_the_real_generation_time`
+measures what that costs in realism: power 1, 5, 10 and 30 s after a trip
+stays within 3 % of a core run at the real value (0.4 to 2.4 % measured,
+under 0.5 % once the plant has settled). The earlier stand-in, 0.01 s, was
+more than 10 % off there.
+
+**Plan:** move to the real 0.00002 s when the physics core moves into the
+C++ GDExtension plugin, where the extra substeps are affordable.
+
+**Decay heat** after a trip follows Way-Wigner, `P/P0 = 0.0622 ·
+(t^-0.2 − (t + T)^-0.2)`, for a plant that ran a year (`T`), with `t`
+counted from one second before the trip. That's about 6 % at once, 1.5 % at
+ten minutes, 1 % at an hour and 0.7 % at four hours. `t^-0.2` is an exact
+integer fifth root, worked out once per second of shutdown and joined by
+straight lines in between, so it is the same in both languages. The old
+model, 7 % falling with a 130 s time constant, was gone (0.07 %) after ten
+minutes.
 
 **Cubic rod worth.** `bank_worth_pcm` is cubic in withdrawal, so 90 %→100 %
 is worth roughly fifty times what 0 %→10 % is. That single non-linearity is
