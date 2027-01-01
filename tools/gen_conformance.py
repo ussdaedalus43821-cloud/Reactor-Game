@@ -213,10 +213,13 @@ def _frame(i, snap):
 # the fault is started by name just before step `inject_at`, the same way a
 # test or the operator's fault panel does, so both languages see it on the
 # same tick. These pin the direct plant trips (loss of flow, turbine trip),
-# which the faults-off trace above never reaches.
+# which the faults-off trace above never reaches, and the partial faults
+# that must not trip.
 FAULT_TRACES = (
-    ("feedwater_failure", 2400, 2500),
+    ("feedwater_total_loss", 2400, 2500),
     ("turbine_trip", 2400, 2500),
+    ("feedwater_failure", 2400, 2600),
+    ("turbine_runback", 2400, 2600),
 )
 
 

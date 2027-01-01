@@ -297,11 +297,27 @@ rule auto_regulate priority 10 {
 # fault_gap_max_s before the next one.
 # ==========================================================================
 
-fault turbine_trip weight 1.0 duration 120.0 label "TURBINE TRIP" {
+# Partial losses -- the common ones. Neither trips the plant on its own, so a
+# good operator rides them out: the heat sink shrinks, temperature and
+# pressure climb, and it is up to you to bring power down before two core
+# channels agree.
+fault turbine_runback weight 1.0 duration 120.0 label "TURBINE RUNBACK -- LOAD CUT TO 50%" {
+    set load_frac = 0.5
+}
+
+fault feedwater_failure weight 1.0 duration 45.0 label "FEEDWATER PUMP FAILURE -- 1 OF 4 PUMPS LOST" {
+    set flow_frac = 0.75
+}
+
+# Full losses -- rare. These take the whole heat sink away and the plant
+# trips on them straight away (plant_trip), as a real plant does. Nothing the
+# operator does can save the shift from one; they are kept rare so that a
+# shift is mostly won or lost on skill.
+fault turbine_trip weight 0.05 duration 120.0 label "TURBINE TRIP" {
     set load_frac = 0.0
 }
 
-fault feedwater_failure weight 1.0 duration 45.0 label "FEEDWATER PUMP FAILURE" {
+fault feedwater_total_loss weight 0.05 duration 45.0 label "ALL FEEDWATER PUMPS LOST" {
     set flow_frac = 0.3
 }
 

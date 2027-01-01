@@ -368,19 +368,21 @@ one alone, the way real plants do.
 ### 6. `fault { }` blocks — equipment failures
 
 ```nova
-fault feedwater_failure weight 1.0 duration 45.0 label "FEEDWATER PUMP FAILURE" {
-    set flow_frac = 0.3
+fault feedwater_failure weight 1.0 duration 45.0 label "FEEDWATER PUMP FAILURE -- 1 OF 4 PUMPS LOST" {
+    set flow_frac = 0.75
 }
 ```
 
-The four faults shipped with the game:
+The six faults shipped with the game:
 
-| Fault | Duration | What it does |
-|---|---|---|
-| `turbine_trip` | 120s | `load_frac = 0.0` — the turbine stops accepting steam. |
-| `feedwater_failure` | 45s | `flow_frac = 0.3` — coolant flow drops to 30%. |
-| `rod_stuck` | 35s | `stuck_bank = "A"` or `"B"` (picked once, on entry) — that bank's drive seizes and won't move. |
-| `xenon_poisoning` | 60s | Ramps `xenon_pcm` down toward `-xenon_max_pcm` over `xenon_ramp_s` seconds. |
+| Fault | Weight | Duration | What it does |
+|---|---|---|---|
+| `turbine_runback` | 1.0 | 120s | `load_frac = 0.5` — the turbine takes half its load. No trip on its own; ride it out. |
+| `feedwater_failure` | 1.0 | 45s | `flow_frac = 0.75` — one of four pumps lost. No trip on its own; ride it out. |
+| `turbine_trip` | 0.05 | 120s | `load_frac = 0.0` — the turbine stops accepting steam. Rare; trips the plant at once above 10 % power. |
+| `feedwater_total_loss` | 0.05 | 45s | `flow_frac = 0.3` — coolant flow drops to 30%. Rare; trips the plant at once above 10 % power. |
+| `rod_stuck` | 1.0 | 35s | `stuck_bank = "A"` or `"B"` (picked once, on entry) — that bank's drive seizes and won't move. |
+| `xenon_poisoning` | 1.0 | 60s | Ramps `xenon_pcm` down toward `-xenon_max_pcm` over `xenon_ramp_s` seconds. |
 
 At any moment, **at most one fault is active.** The engine picks by
 `weight` (higher = more likely relative to the others; a fault with
