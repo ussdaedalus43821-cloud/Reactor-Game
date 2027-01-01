@@ -184,7 +184,7 @@ def reactor_trace(steps: int = 900) -> dict:
                 "fuel_temp_c": snap["fuel_temp_c_text"],
                 "pressure_mpa": snap["pressure_mpa_text"],
                 "reactivity_pcm": snap["reactivity_pcm_text"],
-        "xenon_pcm": snap["xenon_pcm_text"],
+                "xenon_pcm": snap["xenon_pcm_text"],
                 "rod_a": snap["rod_a_text"],
                 "state": snap["state"],
                 "scram": snap["scram"],
@@ -203,6 +203,7 @@ def _frame(i, snap):
         "fuel_temp_c": snap["fuel_temp_c_text"],
         "pressure_mpa": snap["pressure_mpa_text"],
         "reactivity_pcm": snap["reactivity_pcm_text"],
+        "xenon_pcm": snap["xenon_pcm_text"],
         "rod_a": snap["rod_a_text"],
         "state": snap["state"],
         "scram": snap["scram"],
@@ -283,8 +284,8 @@ def core_trace(name, dt, rods, flow, load, steps, start) -> dict:
             core.iodine = phys.XE_SCALE
             core.xenon = phys.XE_SCALE
         elif len(start) > 2 and start[2] == "limit":
-            core.iodine = phys.XE_LIMIT
-            core.xenon = phys.XE_LIMIT
+            core.iodine = phys.XE_I_LIMIT
+            core.xenon = phys.XE_X_LIMIT
     begin = {"stored": [str(v) for v in core.stored],
              "rem": [str(v) for v in core.rem],
              "iodine": str(core.iodine), "xenon": str(core.xenon)}

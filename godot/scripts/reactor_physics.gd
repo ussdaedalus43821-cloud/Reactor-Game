@@ -70,7 +70,9 @@ const XE_BURN := 79500
 const XE_F_I := 953
 const XE_F_X := 47
 const XE_WORTH_UPCM := 2700000000
-const XE_LIMIT := 1000000000000000000
+# i <= 1e6, x <= 100: keeps n * (rho - beta) under 1e36 at the n limit.
+const XE_I_LIMIT := 1000000000000000000
+const XE_X_LIMIT := 100000000000000
 const _XE_A_I := XENON_TIME_SCALE * XE_LAMBDA_I
 const _XE_A_X := XENON_TIME_SCALE * XE_LAMBDA_X
 const _XE_A_B := XENON_TIME_SCALE * XE_BURN
@@ -270,11 +272,11 @@ static func _xe_derivs(i: Array, x: Array, n12: Array) -> Array:
 var _xe_held := false
 
 
-## Floors at 0 and holds at XE_LIMIT; sets _xe_held when it holds.
-func _xe_clip(v: Array, note_held: bool) -> Array:
+## Floors at 0 and holds at limit; sets _xe_held when it holds.
+func _xe_clip(v: Array, limit: int, note_held: bool) -> Array:
 	if ExactMath.w_cmp_signed(v, ExactMath.w_zero()) < 0:
 		return ExactMath.w_zero()
-	var lim := ExactMath.w_from_int(XE_LIMIT)
+	var lim := ExactMath.w_from_int(limit)
 	if ExactMath.w_cmp_signed(v, lim) > 0:
 		if note_held:
 			_xe_held = true
@@ -296,11 +298,11 @@ func _xenon_step(n0_w: Array, n1_w: Array, h_num: int, h_den: int) -> void:
 	var i0 := ExactMath.w_from_int(iodine)
 	var x0 := ExactMath.w_from_int(xenon)
 	var k1 := _xe_derivs(i0, x0, n0)
-	var ip := _xe_clip(ExactMath.w_add(i0, ExactMath.w_mul_div(k1[0], h_num, h_den)), false)
-	var xp := _xe_clip(ExactMath.w_add(x0, ExactMath.w_mul_div(k1[1], h_num, h_den)), false)
+	var ip := _xe_clip(ExactMath.w_add(i0, ExactMath.w_mul_div(k1[0], h_num, h_den)), XE_I_LIMIT, false)
+	var xp := _xe_clip(ExactMath.w_add(x0, ExactMath.w_mul_div(k1[1], h_num, h_den)), XE_X_LIMIT, false)
 	var k2 := _xe_derivs(ip, xp, n1)
-	var i1 := _xe_clip(ExactMath.w_add(i0, ExactMath.w_mul_div(ExactMath.w_add(k1[0], k2[0]), h_num, 2 * h_den)), true)
-	var x1 := _xe_clip(ExactMath.w_add(x0, ExactMath.w_mul_div(ExactMath.w_add(k1[1], k2[1]), h_num, 2 * h_den)), true)
+	var i1 := _xe_clip(ExactMath.w_add(i0, ExactMath.w_mul_div(ExactMath.w_add(k1[0], k2[0]), h_num, 2 * h_den)), XE_I_LIMIT, true)
+	var x1 := _xe_clip(ExactMath.w_add(x0, ExactMath.w_mul_div(ExactMath.w_add(k1[1], k2[1]), h_num, 2 * h_den)), XE_X_LIMIT, true)
 	iodine = ExactMath.w_to_int(i1)
 	xenon = ExactMath.w_to_int(x1)
 

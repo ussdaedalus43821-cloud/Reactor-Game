@@ -194,7 +194,12 @@ XE_BURN = 79500                            # s_phi0, burn-off at 100 % flux
 XE_F_I = 953                               # per mille through iodine
 XE_F_X = 47                                # per mille straight from fission
 XE_WORTH_UPCM = 2700 * 1000000             # equilibrium worth at 100 %
-XE_LIMIT = 1000000 * XE_SCALE              # i, x <= 1e6 (stored in int64)
+# Range limits. i <= 1e6 (it follows n, which is at most 1e5). x <= 100,
+# worth at most 270,000 pcm: that keeps the total reactivity, and so the
+# kinetics product n * (rho - beta), inside the GDScript wide integer's
+# 1e36 at the n limit. Real xenon never passes about 2.5.
+XE_I_LIMIT = 1000000 * XE_SCALE
+XE_X_LIMIT = 100 * XE_SCALE
 
 _XE_A_I = XENON_TIME_SCALE * XE_LAMBDA_I
 _XE_A_X = XENON_TIME_SCALE * XE_LAMBDA_X
@@ -212,12 +217,12 @@ def _xe_derivs(i, x, n12):
     return di, dx
 
 
-def _xe_clip(v):
-    """Floor at 0 and hold at XE_LIMIT. Returns (value, held)."""
+def _xe_clip(v, limit):
+    """Floor at 0 and hold at limit. Returns (value, held)."""
     if v < 0:
         return 0, False
-    if v > XE_LIMIT:
-        return XE_LIMIT, True
+    if v > limit:
+        return limit, True
     return v, False
 
 
@@ -228,11 +233,11 @@ def xenon_step(i, x, n0_w, n1_w, h_num, h_den):
     n0 = xm.round_half_up(max(n0_w, 0), ratio)
     n1 = xm.round_half_up(max(n1_w, 0), ratio)
     di1, dx1 = _xe_derivs(i, x, n0)
-    ip, _ = _xe_clip(i + mul_div(di1, h_num, h_den))
-    xp, _ = _xe_clip(x + mul_div(dx1, h_num, h_den))
+    ip, _ = _xe_clip(i + mul_div(di1, h_num, h_den), XE_I_LIMIT)
+    xp, _ = _xe_clip(x + mul_div(dx1, h_num, h_den), XE_X_LIMIT)
     di2, dx2 = _xe_derivs(ip, xp, n1)
-    i_new, held_i = _xe_clip(i + mul_div(di1 + di2, h_num, 2 * h_den))
-    x_new, held_x = _xe_clip(x + mul_div(dx1 + dx2, h_num, 2 * h_den))
+    i_new, held_i = _xe_clip(i + mul_div(di1 + di2, h_num, 2 * h_den), XE_I_LIMIT)
+    x_new, held_x = _xe_clip(x + mul_div(dx1 + dx2, h_num, 2 * h_den), XE_X_LIMIT)
     return i_new, x_new, held_i or held_x
 
 
