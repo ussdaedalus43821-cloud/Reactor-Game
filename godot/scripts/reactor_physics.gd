@@ -7,9 +7,9 @@ extends RefCounted
 ## is held at 1e-18 and 1e-12 degC. Each multiply-divide rounds half-up.
 ## The stored state is coarser, and the leftover working units are carried.
 ##
-## A step of any length runs as equal substeps of at most 0.05 s, each
-## halved while _stable() says explicit RK4 would not be stable, down to
-## MAX_SPLIT_DEPTH halvings. Every RK4 stage and result is checked against
+## A step of any length runs as equal substeps of at most 0.05 s, each cut
+## into as many equal parts as _split_count() says explicit RK4 needs (at
+## most MAX_SPLIT_K at a time, MAX_SPLIT_FACTOR in all). Every RK4 stage and result is checked against
 ## the range limits, so no wide product passes 1e36 and no stored value
 ## passes 2^63. See the reference module's docstring; the two must match
 ## bit for bit.
@@ -50,7 +50,8 @@ const MIN_N_W := 10000
 
 const MAX_SUBSTEP_NUM := 1
 const MAX_SUBSTEP_DEN := 20
-const MAX_SPLIT_DEPTH := 12
+const MAX_SPLIT_FACTOR := 4096
+const MAX_SPLIT_K := 16
 const STIFF_RATE_BASE := 4
 
 # Range limits in working units, as decimal strings for the wide integers:
@@ -411,20 +412,26 @@ func _hold_at_limits(y: Array) -> bool:
 	return held
 
 
-## Integer stability test for an RK4 substep of h_num/h_den seconds.
-func _stable(y: Array, h_num: int, h_den: int) -> bool:
+## How many equal parts an RK4 substep of h_num/h_den seconds must be cut
+## into for the stability test to pass, 1 to MAX_SPLIT_K. Mirrors
+## _split_count in reference/reactor_physics.py.
+func _split_count(y: Array, h_num: int, h_den: int) -> int:
 	var rho := _rho_upcm(y[7], y[8])
 	var rate := absi(rho - BETA_TOTAL_UPCM) + STIFF_RATE_BASE * LAMBDA_DIV
-	if ExactMath.w_cmp_signed(ExactMath.w_mul_int(ExactMath.w_from_int(rate), h_num),
-			ExactMath.w_mul_int(ExactMath.w_from_int(h_den), LAMBDA_DIV)) > 0:
-		return false
-	# h_num^2 * n_w * 100 <= h_den^2 * LAMBDA_DIV * (NW / 1e6)
+	var den := h_den * LAMBDA_DIV
+	var k := (h_num * rate + den - 1) / den
+	if k >= MAX_SPLIT_K:
+		return MAX_SPLIT_K
+	# k^2 * h_den^2 * LAMBDA_DIV * (NW / 1e6) >= h_num^2 * n_w * 100
 	var n_w: Array = y[0] if int(y[0][0]) > 0 else ExactMath.w_zero()
-	var lhs := ExactMath.w_mul_int(ExactMath.w_mul_int(n_w, h_num * h_num), 100)
-	var rhs := ExactMath.w_mul_int(
+	var need := ExactMath.w_mul_int(ExactMath.w_mul_int(n_w, h_num * h_num), 100)
+	var unit := ExactMath.w_mul_int(
 			ExactMath.w_mul_int(ExactMath.w_from_int(h_den * h_den), LAMBDA_DIV),
 			NW / 1000000)
-	return ExactMath.w_cmp_signed(lhs, rhs) <= 0
+	k = maxi(k, 1)
+	while k < MAX_SPLIT_K and ExactMath.w_cmp_signed(ExactMath.w_mul_int(unit, k * k), need) < 0:
+		k += 1
+	return k
 
 
 var _rk4_held := false
@@ -471,19 +478,28 @@ var _held_in_step := false
 var _substeps_in_step := 0
 
 
-## Advances y by h_num/h_den seconds, halving while the substep is too long.
-func _integrate(y: Array, h_num: int, h_den: int, depth: int) -> Array:
-	if depth < MAX_SPLIT_DEPTH and not _stable(y, h_num, h_den):
-		var half := _integrate(y, h_num, 2 * h_den, depth + 1)
-		return _integrate(half, h_num, 2 * h_den, depth + 1)
-	var out := _rk4(y, h_num, h_den, depth >= MAX_SPLIT_DEPTH)
+## Advances y by h_num/h_den seconds, cutting the substep into as many
+## equal parts as _split_count asks for while budget allows.
+func _integrate(y: Array, h_num: int, h_den: int, budget: int) -> Array:
+	if budget >= 2:
+		var k := mini(_split_count(y, h_num, h_den), budget)
+		if k > 1:
+			return _integrate_parts(y, h_num, h_den, k, budget)
+	var out := _rk4(y, h_num, h_den, budget < 2)
 	if out.is_empty():
-		var half2 := _integrate(y, h_num, 2 * h_den, depth + 1)
-		return _integrate(half2, h_num, 2 * h_den, depth + 1)
+		# A stage left the range limits: halve and try again.
+		return _integrate_parts(y, h_num, h_den, 2, budget)
 	if _rk4_held:
 		_held_in_step = true
 	_substeps_in_step += 1
 	return out
+
+
+func _integrate_parts(y: Array, h_num: int, h_den: int, k: int, budget: int) -> Array:
+	var cur := y
+	for _i in range(k):
+		cur = _integrate(cur, h_num, h_den * k, budget / k)
+	return cur
 
 
 ## num/den in lowest terms, both positive.
@@ -523,7 +539,7 @@ func step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay_pct) -> Dicti
 		_hold_at_limits(y)
 		_held_in_step = true
 	for _i in range(count):
-		y = _integrate(y, h[0], h[1], 0)
+		y = _integrate(y, h[0], h[1], MAX_SPLIT_FACTOR)
 	last_substeps = _substeps_in_step
 	if _held_in_step:
 		range_limited = true

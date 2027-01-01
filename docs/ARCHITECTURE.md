@@ -210,10 +210,14 @@ do.
 of at most 0.05 s, so `step(5)` is exactly 100 calls of `step(0.05)`. Before
 each substep an integer stability test checks two things: how negative the
 reactivity is, and how hard high power is driving the Doppler feedback. If
-the substep is too long for explicit RK4, it is halved, and each half is
-tested again, down to 12 halvings. In normal play nothing is ever split.
+the substep is too long for explicit RK4, it is cut into exactly as many
+equal parts as the test asks for (at most 16 at a time), and each part is
+tested again, until a 0.05 s step has been cut at most 4096 ways. Cutting
+to the exact count, not the next power of two, takes a trip from 1661 °C
+fuel from about 7.5 substeps per step to about 5. At power nothing is
+split; with the rods in, a step runs as 4 to 6 substeps.
 Every RK4 stage is also checked against range limits (n at most 1e5, each
-precursor at most 1e6, temperature within 1e5 °C). Inside those, no value
+precursor at most 5e6, temperature within 1e5 °C). Inside those, no value
 can overflow GDScript's 36-digit wide integers or its 64-bit stored state.
 If a value still lands outside at the deepest split, it is held at the
 limit, and the host logs `PHYSICS RANGE LIMIT` once. The old 12000 °C
@@ -227,7 +231,7 @@ real prompt-neutron generation time of a thermal reactor is about
 too stiff for explicit RK4 at a 0.05 s step: stability needs
 `|dt·λ| < 2.785`, so the step splitter would run 16 substeps per step at
 power and 256 with the rods in, much too slow for the GDScript core. 0.001 s
-(50 times the real value) costs nothing at power and 4 to 8 substeps while
+(50 times the real value) costs nothing at power and 4 to 6 substeps while
 the rods are in. `test_post_scram_power_tracks_the_real_generation_time`
 measures what that costs in realism for a trip from steady operation (a
 60 s ramp to 72 %, held to 120 s): power 1, 5, 10 and 30 s after the trip

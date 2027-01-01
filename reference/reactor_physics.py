@@ -14,11 +14,13 @@ carried as an integer remainder. No binary float enters the step.
 Step control. A step of any length is split into equal substeps no longer
 than MAX_SUBSTEP (0.05 s), so step(5) runs as 100 substeps of 0.05 s and
 gives the same answer as 100 calls of step(0.05). A substep that the
-stability test (_stable) says is too long for explicit RK4 -- a very
+stability test (_split_count) says is too long for explicit RK4 -- a very
 negative reactivity, or a very high power driving the Doppler feedback --
-is halved, and each half is tested again from its own start, down to
-MAX_SPLIT_DEPTH halvings. The test and every split are integer
-arithmetic, so the schedule is the same in both languages.
+is split into exactly as many equal parts as the test asks for (at most
+MAX_SPLIT_K at a time), and each part is tested again from its own start,
+until a 0.05 s step has been cut at most MAX_SPLIT_FACTOR ways. The test
+and every split are integer arithmetic, so the schedule is the same in
+both languages.
 
 Range limits. Every RK4 stage and every result is checked against
 N_LIMIT_W, C_LIMIT_W and T_LIMIT_W before it is used. Inside those limits
@@ -132,7 +134,8 @@ MIN_N_W = 10000                # 1e-12 flux == 1e-14 n, at NW = 1e18
 # Substep control (see the module docstring).
 MAX_SUBSTEP_NUM = 1            # 0.05 s, as a fraction of a second
 MAX_SUBSTEP_DEN = 20
-MAX_SPLIT_DEPTH = 12           # a 0.05 s substep can split into 4096
+MAX_SPLIT_FACTOR = 4096        # a 0.05 s substep can be cut at most 4096 ways
+MAX_SPLIT_K = 16               # ... and at most 16 ways at a time
 # Stability test, for a substep of h seconds:
 #   h * (|rho - beta| / Lambda + STIFF_RATE_BASE) <= 1
 #   h^2 * STIFF_COUPLING * n <= 1
@@ -361,18 +364,30 @@ def _hold_at_limits(y):
     return y, held
 
 
-def _stable(y, h_num, h_den, p) -> bool:
-    """Integer stability test for an RK4 substep of h_num/h_den seconds."""
+def _split_count(y, h_num, h_den, p) -> int:
+    """How many equal parts an RK4 substep of h_num/h_den seconds must be
+    cut into for the stability test to pass, between 1 and MAX_SPLIT_K:
+        h * (|rho - beta| / Lambda + STIFF_RATE_BASE) <= 1
+        h^2 * n * 1e-3 / Lambda <= 1
+    1 means the substep is stable as it is. A part may still need cutting
+    again, because the state changes across the substep."""
     rho = total_reactivity_upcm(p["rod_a"], p["rod_b"], y[7], y[8], p["xenon"])
     lam = p["lam"]
     rate = abs(rho - BETA_TOTAL_UPCM) + STIFF_RATE_BASE * lam
-    if h_num * rate > h_den * lam:
-        return False
-    # h^2 * n * 1e-3 / Lambda <= 1, with n = y[0] / NW and Lambda = lam/1e11:
-    # h_num^2 * n_w * 1e8 <= h_den^2 * lam * NW. Both sides divided by 1e6
-    # so the GDScript wide integers stay well under 1e36.
+    # Rate test: k >= h * rate, i.e. k * h_den * lam >= h_num * rate.
+    k = (h_num * rate + h_den * lam - 1) // (h_den * lam)
+    if k >= MAX_SPLIT_K:
+        return MAX_SPLIT_K
+    # Coupling test, with n = y[0] / NW and Lambda = lam / 1e11:
+    # k^2 * h_den^2 * lam * (NW / 1e6) >= h_num^2 * n_w * 100 (both sides
+    # divided by 1e6 so the GDScript wide integers stay well under 1e36).
     n_w = y[0] if y[0] > 0 else 0
-    return h_num * h_num * n_w * 100 <= h_den * h_den * lam * (NW // 1000000)
+    need = h_num * h_num * n_w * 100
+    unit = h_den * h_den * lam * (NW // 1000000)
+    k = max(k, 1)
+    while k < MAX_SPLIT_K and k * k * unit < need:
+        k += 1
+    return k
 
 
 def _rk4(y, dt_num, dt_den, p, force=False):
@@ -414,19 +429,29 @@ def _rk4(y, dt_num, dt_den, p, force=False):
     return _floors(out), held
 
 
-def _integrate(y, h_num, h_den, p, depth):
-    """Advance y by h_num/h_den seconds, halving while the substep is too
-    long. Returns (state, held, substeps)."""
-    if depth < MAX_SPLIT_DEPTH and not _stable(y, h_num, h_den, p):
-        y, held_a, n_a = _integrate(y, h_num, 2 * h_den, p, depth + 1)
-        y, held_b, n_b = _integrate(y, h_num, 2 * h_den, p, depth + 1)
-        return y, held_a or held_b, n_a + n_b
-    out, held = _rk4(y, h_num, h_den, p, force=depth >= MAX_SPLIT_DEPTH)
+def _integrate(y, h_num, h_den, p, budget):
+    """Advance y by h_num/h_den seconds, cutting the substep into as many
+    equal parts as _split_count asks for while budget (how many more ways it
+    may still be cut) allows. Returns (state, held, substeps)."""
+    if budget >= 2:
+        k = min(_split_count(y, h_num, h_den, p), budget)
+        if k > 1:
+            return _integrate_parts(y, h_num, h_den, p, k, budget)
+    out, held = _rk4(y, h_num, h_den, p, force=budget < 2)
     if out is None:
-        y, held_a, n_a = _integrate(y, h_num, 2 * h_den, p, depth + 1)
-        y, held_b, n_b = _integrate(y, h_num, 2 * h_den, p, depth + 1)
-        return y, held_a or held_b, n_a + n_b
+        # A stage left the range limits: halve and try again.
+        return _integrate_parts(y, h_num, h_den, p, 2, budget)
     return out, held, 1
+
+
+def _integrate_parts(y, h_num, h_den, p, k, budget):
+    held_any = False
+    total = 0
+    for _ in range(k):
+        y, held, n = _integrate(y, h_num, h_den * k, p, budget // k)
+        held_any = held_any or held
+        total += n
+    return y, held_any, total
 
 
 def reduce_ratio(num: int, den: int) -> tuple[int, int]:
@@ -585,7 +610,7 @@ class ReactorPhysics:
             "decay": as_micro(decay_heat_pct),
             "lam": self.lam_div,
         }
-        # Equal substeps of at most 0.05 s, each halved further if _stable
+        # Equal substeps of at most 0.05 s, each cut further if _split_count
         # says so. range_limited latches until reset() if any value ever
         # had to be held at a range limit.
         count = substep_count(dt_num, dt_den)
@@ -598,7 +623,7 @@ class ReactorPhysics:
             self.range_limited = True
         substeps = 0
         for _ in range(count):
-            y, held, n = _integrate(y, h_num, h_den, p, 0)
+            y, held, n = _integrate(y, h_num, h_den, p, MAX_SPLIT_FACTOR)
             substeps += n
             if held:
                 self.range_limited = True

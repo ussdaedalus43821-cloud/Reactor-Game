@@ -695,6 +695,24 @@ class TestPhysics(unittest.TestCase):
         r._store(y)
         return r
 
+    def test_hot_trips_split_to_the_exact_count(self):
+        # Right after a trip from fuel at 1661 C the stability test needs
+        # about 4.4 parts per 0.05 s step: it gets 5, not the 8 that halving
+        # would give.
+        r = phys.ReactorPhysics()
+        for i in range(2400):
+            rods = 72.0 * min(1.0, i * 0.05 / 60.0)
+            r.step("0.05", rods, rods, 1, 1, 0, 0)
+        y = r._working()
+        y[7] = 1661 * phys.TW
+        r._store(y)
+        counts = []
+        for _ in range(200):
+            r.step("0.05", 0, 0, 1, 1, 0, 0)
+            counts.append(r.last_substeps)
+        self.assertEqual(max(counts), 5)
+        self.assertLess(sum(counts) / len(counts), 5)
+
     def test_a_stiff_state_is_split_and_stays_accurate(self):
         # At 50000 C the Doppler feedback is so negative that one 0.05 s RK4
         # step is unstable. The step splits, and the result agrees with a
@@ -712,11 +730,12 @@ class TestPhysics(unittest.TestCase):
                             abs(get(fine)) / 1000000)
         self.assertFalse(coarse.range_limited)
 
-    def test_normal_operation_splits_at_most_eight_ways(self):
+    def test_normal_operation_splits_at_most_six_ways(self):
         # At LAMBDA_STAR = 0.001 s a plant at power never splits a step. One
-        # with the rods in splits each 0.05 s step into 4 when cold, or 8
-        # right after a trip from hot fuel, whose Doppler feedback makes the
-        # reactivity more negative still.
+        # with the rods in splits each 0.05 s step into 4 when cold, and up
+        # to 6 right after a trip from hot fuel, whose Doppler feedback makes
+        # the reactivity more negative still. Splits are to the exact count
+        # the stability test needs, not the next power of two.
         r = phys.ReactorPhysics()
         for i in range(3000):
             rods = 74.0 * min(1.0, i / 800.0)
@@ -726,7 +745,7 @@ class TestPhysics(unittest.TestCase):
                 self.assertEqual(r.last_substeps, 1)
         for _ in range(200):
             r.step("0.05", 0, 0, 1, 1, 0, 0)
-            self.assertLessEqual(r.last_substeps, 8)
+            self.assertLessEqual(r.last_substeps, 6)
 
     def test_a_state_loaded_above_the_limits_is_held_first(self):
         # Genesis's case: a test that starts the core outside the limits.

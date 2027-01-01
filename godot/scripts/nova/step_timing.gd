@@ -23,8 +23,18 @@ func _initialize() -> void:
 	for i in range(2400):
 		var rods := 72.0 * minf(1.0, float(i) * 0.05 / 60.0)
 		plant.step(ReactorCore.PHYSICS_DT, rods, rods, 1, 1, 0, 0)
+	var hot := ReactorCore.new()
+	hot.load_state(plant.stored.duplicate(), plant.rem.duplicate())
 	_time(plant, "at_power", 72.0, 200)
 	_time(plant, "after_scram", 0.0, 200)
+	# The same plant tripped with its fuel at 1661 C, the hot case that the
+	# exact-count splits are for.
+	var hot_stored: Array = hot.stored.duplicate()
+	var hot_rem: Array = hot.rem.duplicate()
+	hot_stored[7] = 1661 * ReactorCore.TS
+	hot_rem[7] = 0
+	hot.load_state(hot_stored, hot_rem)
+	_time(hot, "after_hot_scram_1661c", 0.0, 200)
 	quit(0)
 
 
