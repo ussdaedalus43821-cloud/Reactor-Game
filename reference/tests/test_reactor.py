@@ -148,9 +148,10 @@ class TestParser(unittest.TestCase):
                   encoding="utf-8") as fh:
             prog = parse(fh.read(), "reactor_rules.nova")
         self.assertEqual(prog.title, "CHERNOBYL-1")
-        self.assertEqual(len(prog.rules), 22)
+        self.assertEqual(len(prog.rules), 23)
         self.assertEqual({f["name"] for f in prog.faults},
-                         {"turbine_trip", "feedwater_failure", "rod_stuck",
+                         {"turbine_runback", "feedwater_failure",
+                          "turbine_trip", "feedwater_total_loss", "rod_stuck",
                           "xenon_poisoning"})
 
     def test_syntax_errors_report_a_line(self):
@@ -791,6 +792,90 @@ class TestReactorHost(unittest.TestCase):
             snap = sim.advance(1, 50.0, 50.0, False, False)
             seized = [e for e in snap["events"] if e.endswith("DRIVE SEIZED")]
             self.assertEqual(seized, ["BANK %s DRIVE SEIZED" % snap["stuck_bank"]])
+
+    # -- direct plant trips ------------------------------------------------
+
+    @staticmethod
+    def _plant_at(rods, seconds=120.0):
+        """A plant brought up on a 60 s rod ramp to `rods` % and held, with
+        the random fault injector off. 72 % settles around 107 % power."""
+        sim = host.ReactorHost(seed=1)
+        snap = sim.snapshot()
+        for i in range(int(seconds / float(phys.PHYSICS_DT))):
+            target = rods * min(1.0, i * float(phys.PHYSICS_DT) / 60.0)
+            snap = sim.advance(1, target, target, False, False)
+        return sim, snap
+
+    def _trip_time(self, sim, fault, rods, within_s):
+        """Force `fault` and return the seconds until the plant scrams and
+        the events of that step, or (None, []) if it never does."""
+        sim.vm.inject_fault(fault)
+        dt = float(phys.PHYSICS_DT)
+        for i in range(int(within_s / dt)):
+            snap = sim.advance(1, rods, rods, False, False)
+            if snap["scram"]:
+                return (i + 1) * dt, snap["events"]
+        return None, []
+
+    def test_loss_of_coolant_flow_at_full_power_scrams(self):
+        sim, snap = self._plant_at(72.0)
+        self.assertGreater(snap["flux_pct"], 95.0)
+        self.assertFalse(snap["scram"])
+        took, events = self._trip_time(sim, "feedwater_total_loss", 72.0, 2.0)
+        self.assertIsNotNone(took, "losing coolant flow at full power must scram")
+        self.assertLessEqual(took, 1.0)
+        self.assertIn("AUTO SCRAM -- LOSS OF COOLANT FLOW", events)
+
+    def test_turbine_trip_at_full_power_scrams(self):
+        sim, snap = self._plant_at(72.0)
+        self.assertGreater(snap["flux_pct"], 95.0)
+        self.assertFalse(snap["scram"])
+        took, events = self._trip_time(sim, "turbine_trip", 72.0, 2.0)
+        self.assertIsNotNone(took, "a turbine trip at full power must scram")
+        self.assertLessEqual(took, 1.0)
+        self.assertIn("AUTO SCRAM -- TURBINE TRIP", events)
+
+    def test_plant_trips_stay_disarmed_at_low_power(self):
+        # Below the 10 % arming level a flow loss or a turbine trip is no
+        # danger to the core, so neither scrams a plant that is barely on.
+        for fault in ("feedwater_total_loss", "turbine_trip"):
+            sim, snap = self._plant_at(60.0, seconds=60.0)
+            self.assertLess(snap["flux_pct"], 10.0)
+            took, _ = self._trip_time(sim, fault, 60.0, 5.0)
+            self.assertIsNone(took, fault + " must not scram a plant below 10 %")
+
+    def test_plant_trips_do_not_need_a_second_channel(self):
+        # The regression: with loss of flow in the 2-of-4 vote, flux fell
+        # under the old 50 % arming level before any other channel agreed,
+        # and the plant never tripped. Nothing but the flow signal is high
+        # on the trip tick here.
+        sim, _ = self._plant_at(72.0)
+        g = sim.vm.get_global
+        sim.vm.inject_fault("feedwater_total_loss")
+        snap = sim.advance(1, 72.0, 72.0, False, False)
+        self.assertTrue(snap["scram"])
+        self.assertEqual(g("trip_votes"), 0)
+
+    def test_partial_faults_at_full_power_can_be_ridden_out(self):
+        # The common faults shrink the heat sink without taking it away: at
+        # full power, with the rods left where they are, the plant must run
+        # through the whole fault without a trip.
+        for fault, duration_s in (("turbine_runback", 120.0),
+                                  ("feedwater_failure", 45.0)):
+            sim, snap = self._plant_at(72.0)
+            self.assertGreater(snap["flux_pct"], 95.0)
+            took, events = self._trip_time(sim, fault, 72.0, duration_s + 5.0)
+            self.assertIsNone(took, "%s at full power must not scram (%s)"
+                              % (fault, events))
+
+    def test_full_losses_are_rarer_than_partial_ones(self):
+        faults = {f["name"]: f for f in parse(
+            open(os.path.join(host.RULES_DIR, "reactor_rules.nova"),
+                 encoding="utf-8").read(), "reactor_rules.nova").faults}
+        for full, partial in (("turbine_trip", "turbine_runback"),
+                              ("feedwater_total_loss", "feedwater_failure")):
+            self.assertLess(faults[full]["weight"] * 10,
+                            faults[partial]["weight"])
 
     def test_validate_reports_the_policy(self):
         d = host.validate(host.DEFAULT_RULES)

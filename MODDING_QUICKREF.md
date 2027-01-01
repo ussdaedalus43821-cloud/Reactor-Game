@@ -45,8 +45,10 @@ python3 reference/reactor_host.py --validate --rules reactor_rules.nova
 | `trip_flux_pct` | 150.0 | SCRAM vote: neutron flux (%). Needs a 2nd channel to actually trip. |
 | `trip_fuel_temp_c` | 1800.0 | SCRAM vote: fuel temp (°C). Needs a 2nd channel to actually trip. |
 | `trip_pressure_mpa` | 18.5 | SCRAM vote: primary pressure (MPa). Needs a 2nd channel to actually trip. |
-| `trip_lowflow_frac` | 0.5 | SCRAM vote: flow fraction floor. Needs a 2nd channel to actually trip. |
-| `trip_lowflow_power_pct` | 50.0 | Loss-of-flow trip arms above this power. |
+| `trip_lowflow_frac` | 0.5 | SCRAM on its own: flow fraction floor. |
+| `trip_lowflow_power_pct` | 10.0 | Loss-of-flow trip arms above this power. |
+| `trip_turbine_load_frac` | 0.1 | SCRAM on its own: turbine load fraction floor. |
+| `trip_turbine_power_pct` | 10.0 | Turbine-trip reactor trip arms above this power. |
 | `warn_flux_pct` | 115.0 | Caution alarm threshold, flux. |
 | `warn_fuel_temp_c` | 1200.0 | Caution alarm threshold, fuel temp. |
 | `warn_pressure_mpa` | 17.5 | Caution alarm threshold, pressure. |
@@ -69,9 +71,11 @@ python3 reference/reactor_host.py --validate --rules reactor_rules.nova
 `load_frac`, `stuck_bank`, `xenon_pcm`. A fault body runs every tick for
 its `duration` — always assign an absolute value, never `x = x + n`.
 
-**Built-in faults:** `turbine_trip` (120s, `load_frac=0`),
-`feedwater_failure` (45s, `flow_frac=0.3`), `rod_stuck` (35s,
-`stuck_bank` seized), `xenon_poisoning` (60s, ramped `xenon_pcm`).
+**Built-in faults:** `turbine_runback` (120s, `load_frac=0.5`),
+`feedwater_failure` (45s, `flow_frac=0.75`), `rod_stuck` (35s,
+`stuck_bank` seized), `xenon_poisoning` (60s, ramped `xenon_pcm`), and the
+rare full losses that SCRAM, weight 0.05 each: `turbine_trip` (120s,
+`load_frac=0`), `feedwater_total_loss` (45s, `flow_frac=0.3`).
 
 **Scripted scenario trigger pattern:**
 ```nova

@@ -225,8 +225,10 @@ useful mods are a one-line change in here.
 | `trip_flux_pct` | `150.0` | Neutron flux (% of rated power) high channel — one vote toward an automatic SCRAM. |
 | `trip_fuel_temp_c` | `1800.0` | Fuel temperature (°C) high channel — one vote toward an automatic SCRAM. |
 | `trip_pressure_mpa` | `18.5` | Primary loop pressure (MPa) high channel — one vote toward an automatic SCRAM. |
-| `trip_lowflow_frac` | `0.5` | Coolant flow fraction (0–1) below which the loss-of-flow channel casts its vote. |
-| `trip_lowflow_power_pct` | `50.0` | The loss-of-flow trip only arms above this power level — a shutdown reactor at low flow isn't dangerous. |
+| `trip_lowflow_frac` | `0.5` | Coolant flow fraction (0–1) below which the loss-of-flow trip scrams the plant on its own (no vote needed). |
+| `trip_lowflow_power_pct` | `10.0` | The loss-of-flow trip only arms above this power level — a shutdown reactor at low flow isn't dangerous. |
+| `trip_turbine_load_frac` | `0.1` | Turbine load fraction (0–1) below which the turbine-trip reactor trip scrams the plant on its own. |
+| `trip_turbine_power_pct` | `10.0` | The turbine-trip reactor trip only arms above this power level. |
 | `warn_flux_pct` | `115.0` | Advisory "CAUTION" alarm threshold for flux — below the trip point, just a warning. |
 | `warn_fuel_temp_c` | `1200.0` | Advisory alarm threshold for fuel temperature. |
 | `warn_pressure_mpa` | `17.5` | Advisory alarm threshold for pressure. |
@@ -340,8 +342,8 @@ order), and two optional modifiers:
   doesn't spam the log every single tick flux stays high.
 
 The existing rules fall into five groups, in priority order:
-**protection** (the manual SCRAM button plus the `protection_trip`
-coincidence rule, priority 290–300), **end of run** (meltdown/victory,
+**protection** (the manual SCRAM button, the `plant_trip` rule and the
+`protection_trip` coincidence rule, priority 290–300), **end of run** (meltdown/victory,
 priority ~195–200), **alarms** (priority 125–160), **operating state**
 (the STARTUP/STEADY/SCRAM/etc. state machine, priority 50–60), and
 **housekeeping** (xenon decay and the optional autopilot, priority
@@ -350,28 +352,37 @@ exactly this order with section-header comments, and it's short enough
 (about 300 lines) to read in full in a few minutes.
 
 `protection_trip` doesn't check any one measurement itself — it just
-counts `trip_votes`, a `signals { }` total of four independent boolean
-channels (`flux_trip`, `fuel_trip`, `pressure_trip`, `lowflow_trip`), and
-fires once two or more of them are true in the same tick. Want a fifth
-channel (say, a low-pressure trip)? Add a signal for it the same way and
-add it to the `trip_votes` sum — `protection_trip` itself doesn't change.
+counts `trip_votes`, a `signals { }` total of three independent boolean
+core channels (`flux_trip`, `fuel_trip`, `pressure_trip`), and fires once
+two or more of them are true in the same tick. Want a fourth channel (say,
+a low-pressure trip)? Add a signal for it the same way and add it to the
+`trip_votes` sum — `protection_trip` itself doesn't change.
+
+Loss of coolant flow (`lowflow_trip`) and a turbine trip (`turbine_trip`)
+don't vote. They take away the core's heat sink before anything in the
+core has gone wrong, so waiting for a core channel to agree means waiting
+for the damage — and by then negative feedback has usually pulled flux
+down far enough that the trip never comes. `plant_trip` scrams on either
+one alone, the way real plants do.
 
 ### 6. `fault { }` blocks — equipment failures
 
 ```nova
-fault feedwater_failure weight 1.0 duration 45.0 label "FEEDWATER PUMP FAILURE" {
-    set flow_frac = 0.3
+fault feedwater_failure weight 1.0 duration 45.0 label "FEEDWATER PUMP FAILURE -- 1 OF 4 PUMPS LOST" {
+    set flow_frac = 0.75
 }
 ```
 
-The four faults shipped with the game:
+The six faults shipped with the game:
 
-| Fault | Duration | What it does |
-|---|---|---|
-| `turbine_trip` | 120s | `load_frac = 0.0` — the turbine stops accepting steam. |
-| `feedwater_failure` | 45s | `flow_frac = 0.3` — coolant flow drops to 30%. |
-| `rod_stuck` | 35s | `stuck_bank = "A"` or `"B"` (picked once, on entry) — that bank's drive seizes and won't move. |
-| `xenon_poisoning` | 60s | Ramps `xenon_pcm` down toward `-xenon_max_pcm` over `xenon_ramp_s` seconds. |
+| Fault | Weight | Duration | What it does |
+|---|---|---|---|
+| `turbine_runback` | 1.0 | 120s | `load_frac = 0.5` — the turbine takes half its load. No trip on its own; ride it out. |
+| `feedwater_failure` | 1.0 | 45s | `flow_frac = 0.75` — one of four pumps lost. No trip on its own; ride it out. |
+| `turbine_trip` | 0.05 | 120s | `load_frac = 0.0` — the turbine stops accepting steam. Rare; trips the plant at once above 10 % power. |
+| `feedwater_total_loss` | 0.05 | 45s | `flow_frac = 0.3` — coolant flow drops to 30%. Rare; trips the plant at once above 10 % power. |
+| `rod_stuck` | 1.0 | 35s | `stuck_bank = "A"` or `"B"` (picked once, on entry) — that bank's drive seizes and won't move. |
+| `xenon_poisoning` | 1.0 | 60s | Ramps `xenon_pcm` down toward `-xenon_max_pcm` over `xenon_ramp_s` seconds. |
 
 At any moment, **at most one fault is active.** The engine picks by
 `weight` (higher = more likely relative to the others; a fault with
@@ -543,7 +554,7 @@ specifically:
 ```nova
 params {
     trip_lowflow_frac       = 0.7   # trips on a much smaller flow loss
-    trip_lowflow_power_pct  = 30.0  # arms at a much lower power level
+    trip_lowflow_power_pct  = 5.0   # arms at an even lower power level
     fault_gap_min_s         = 40.0
     fault_gap_max_s         = 75.0
 }

@@ -167,8 +167,10 @@ func _setup_key_legend() -> void:
 	key_legend.title_text = "MANUAL OVERRIDES"
 	key_legend.set_rows([
 		["1", "ROD BANK STUCK", ReactorTheme.MAGENTA],
-		["2", "TURBINE TRIP", ReactorTheme.AMBER],
-		["3", "FEEDWATER FAILURE", ReactorTheme.CYAN],
+		# 2/3 are the partial faults, 5/6 the full losses that trip the
+		# plant -- paired on one row each, since the panel holds 7 rows.
+		["2 / 5", "TURBINE RUNBACK / TRIP", ReactorTheme.AMBER],
+		["3 / 6", "FEEDWATER 1 PUMP / ALL", ReactorTheme.CYAN],
 		["4", "XENON POISONING", ReactorTheme.CYAN],
 		["0", "CLEAR ACTIVE FAULT", ReactorTheme.GREEN],
 		["E / D", "COOLANT FLOW +/-", ReactorTheme.BLUE],
@@ -361,14 +363,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif _pressed(event, "force_rod_stuck", KEY_1):
 		_force_fault("rod_stuck")
 		get_viewport().set_input_as_handled()
-	elif _pressed(event, "force_turbine_trip", KEY_2):
-		_force_fault("turbine_trip")
+	elif _pressed(event, "force_turbine_runback", KEY_2):
+		_force_fault("turbine_runback")
 		get_viewport().set_input_as_handled()
 	elif _pressed(event, "force_feedwater_failure", KEY_3):
 		_force_fault("feedwater_failure")
 		get_viewport().set_input_as_handled()
 	elif _pressed(event, "force_xenon_poisoning", KEY_4):
 		_force_fault("xenon_poisoning")
+		get_viewport().set_input_as_handled()
+	elif _pressed(event, "force_turbine_trip", KEY_5):
+		_force_fault("turbine_trip")
+		get_viewport().set_input_as_handled()
+	elif _pressed(event, "force_feedwater_total_loss", KEY_6):
+		_force_fault("feedwater_total_loss")
 		get_viewport().set_input_as_handled()
 	elif _pressed(event, "clear_fault", KEY_0):
 		if bridge != null and not bridge.game_over:
