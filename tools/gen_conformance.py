@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.join(ROOT, "reference"))
 
 import nova_evaluator as ev          # noqa: E402
 import reactor_host as host          # noqa: E402
+import reactor_physics as phys       # noqa: E402
 from nova_vm import NovaVM           # noqa: E402
 
 OUT_PATH = os.path.join(ROOT, "godot", "scripts", "nova", "conformance.json")
@@ -245,6 +246,45 @@ def fault_trace(fault: str, inject_at: int, steps: int) -> dict:
 
 
 
+# The bare core, no policy, driven straight through ReactorPhysics.step. These
+# pin the substep schedule, the stability splits and the range backstop in
+# both languages, integer for integer. Each entry: name, dt, rods, flow,
+# load, steps, and an optional start state (n, fuel degC) loaded before the
+# first step; None starts from a cold core.
+CORE_TRACES = (
+    ("dt5_at_power", "5", "72", "1", "1", 40, None),
+    ("dt5_rods_out_no_cooling", "5", "100", "0", "0", 40, None),
+    ("stiff_50000c", "0.05", "0", "1", "1", 40, (1, 50000)),
+    ("range_backstop", "0.05", "100", "0", "0", 1, (100000, 99000)),
+)
+
+
+def core_trace(name, dt, rods, flow, load, steps, start) -> dict:
+    core = phys.ReactorPhysics()
+    if start is not None:
+        y = core._working()
+        y[0] = start[0] * phys.NW
+        if start[0] >= 100000:
+            for i in range(1, 7):
+                y[i] = 0
+        y[7] = start[1] * phys.TW
+        core._store(y)
+    begin = {"stored": [str(v) for v in core.stored],
+             "rem": [str(v) for v in core.rem]}
+    frames = []
+    for i in range(steps):
+        core.step(dt, rods, rods, flow, load, "0", "0")
+        frames.append({
+            "i": i,
+            "stored": [str(v) for v in core.stored],
+            "rem": [str(v) for v in core.rem],
+            "substeps": core.last_substeps,
+            "range_limited": core.range_limited,
+        })
+    return {"name": name, "dt": dt, "rods": rods, "flow": flow, "load": load,
+            "start": begin, "frames": frames}
+
+
 def build_doc() -> dict:
     """The whole golden document. check_parity.py rebuilds this and diffs it
     against the committed file, so a reference change that nobody
@@ -258,6 +298,7 @@ def build_doc() -> dict:
         "cases": [run_case(name, src) for name, src in CASES],
         "reactor_trace": reactor_trace(),
         "fault_traces": [fault_trace(f, at, n) for f, at, n in FAULT_TRACES],
+        "core_traces": [core_trace(*t) for t in CORE_TRACES],
     }
 
 
@@ -271,9 +312,10 @@ def main() -> int:
 
     failures = sum(1 for c in cases if not c["ok"])
     print("wrote %s" % os.path.relpath(OUT_PATH, ROOT))
-    print("  %d cases (%d expected-error), %d reactor frames, %d fault traces"
+    print("  %d cases (%d expected-error), %d reactor frames, %d fault traces, "
+          "%d core traces"
           % (len(cases), failures, len(doc["reactor_trace"]["frames"]),
-             len(doc["fault_traces"])))
+             len(doc["fault_traces"]), len(doc["core_traces"])))
     return 0
 
 

@@ -647,13 +647,95 @@ class TestPhysics(unittest.TestCase):
         self.assertGreater(e_coarse, 0.0)
         self.assertGreater(e_coarse / max(e_fine, 1e-15), 8.0)
 
-    def test_step_never_returns_nan_under_a_prompt_excursion(self):
+    def test_step_stays_finite_and_in_range_under_a_prompt_excursion(self):
+        # Rods out with no flow and no load: nothing takes heat out, so the
+        # fuel climbs past the old 12000 C ceiling. It must do so without
+        # any value being held at a range limit.
         r = phys.ReactorPhysics()
         for _ in range(4000):
             r.step(0.05, 100.0, 100.0, 0.0, 0.0, 0.0, 0.0)
             self.assertGreaterEqual(r.flux_percent_exact, 0)
-            self.assertGreaterEqual(r.fuel_temp_exact, phys.TEMP_FLOOR_C)
-        self.assertLessEqual(r.fuel_temp_exact, phys.TEMP_CEILING_C)
+            self.assertGreaterEqual(r.fuel_temp_exact, phys.T_COLD_C)
+        self.assertGreater(r.fuel_temp_exact, 12000)
+        self.assertFalse(r.range_limited)
+
+    # -- substeps and range limits ---------------------------------------
+
+    def test_a_long_step_equals_that_many_short_ones(self):
+        # step(5) runs as 100 substeps of 0.05 s, so it lands exactly where
+        # 100 calls of step(0.05) do, digit for digit.
+        a = phys.ReactorPhysics()
+        b = phys.ReactorPhysics()
+        for _ in range(40):
+            a.step("5", 72, 72, 1, 1, 0, 0)
+            self.assertEqual(a.last_substeps, 100)
+        for _ in range(4000):
+            b.step("0.05", 72, 72, 1, 1, 0, 0)
+        self.assertEqual((a.stored, a.rem), (b.stored, b.rem))
+        self.assertFalse(a.range_limited)
+
+    def test_state_at_a_5_s_step_fits_64_bits(self):
+        # Genesis's stress case: at dt = 5 s the old single RK4 step blew up,
+        # dn passed the GDScript wide integer on step 33 and stored C2/C4
+        # wrapped at 2^63 on step 36.
+        r = phys.ReactorPhysics()
+        for _ in range(60):
+            r.step("5", 72, 72, 1, 1, 0, 0)
+            self.assertLess(max(abs(v) for v in r.stored + r.rem), 2 ** 63)
+        self.assertGreater(r.flux_percent_exact, 50)
+        self.assertLess(r.flux_percent_exact, 200)
+
+    @staticmethod
+    def _hot_core(fuel_c):
+        """A core at 100 % power with the fuel at fuel_c degC."""
+        r = phys.ReactorPhysics()
+        y = r._working()
+        y[0] = phys.NW
+        y[7] = fuel_c * phys.TW
+        r._store(y)
+        return r
+
+    def test_a_stiff_state_is_split_and_stays_accurate(self):
+        # At 50000 C the Doppler feedback is so negative that one 0.05 s RK4
+        # step is unstable. The step splits, and the result agrees with a
+        # run 100 times finer to better than one part in a million.
+        coarse = self._hot_core(50000)
+        fine = self._hot_core(50000)
+        coarse.step("0.05", 0, 0, 1, 1, 0, 0)
+        self.assertGreater(coarse.last_substeps, 1)
+        for _ in range(39):
+            coarse.step("0.05", 0, 0, 1, 1, 0, 0)
+        for _ in range(4000):
+            fine.step("0.0005", 0, 0, 1, 1, 0, 0)
+        for get in (lambda r: r.flux_percent_exact, lambda r: r.fuel_temp_exact):
+            self.assertLess(abs(get(coarse) - get(fine)),
+                            abs(get(fine)) / 1000000)
+        self.assertFalse(coarse.range_limited)
+
+    def test_normal_operation_never_splits(self):
+        r = phys.ReactorPhysics()
+        for i in range(3000):
+            rods = 74.0 * min(1.0, i / 800.0)
+            r.step("0.05", rods, rods, 1, 1, 0, 0)
+            self.assertEqual(r.last_substeps, 1)
+
+    def test_the_range_backstop_holds_and_reports(self):
+        # Pushed past the limits on purpose (1e5 n, 99000 C, no cooling):
+        # values are held at the limit, nothing overflows, and the flag is
+        # set. A normal run never gets near this.
+        r = phys.ReactorPhysics()
+        y = r._working()
+        y[0] = phys.N_LIMIT_W
+        for i in range(1, 7):
+            y[i] = 0
+        y[7] = 99000 * phys.TW
+        r._store(y)
+        r.step("0.05", 100, 100, 0, 0, 0, 0)
+        self.assertTrue(r.range_limited)
+        self.assertLessEqual(r.fuel_temp_exact * phys.TW, phys.T_LIMIT_W)
+        self.assertLess(max(abs(v) for v in r.stored + r.rem), 2 ** 63)
+        r.reset()
+        self.assertFalse(r.range_limited)
 
     def test_rod_drive_is_rate_limited_and_stuck_rods_do_not_move(self):
         pos = phys.drive_rod(0, 100, phys.PHYSICS_DT, False)
@@ -876,6 +958,20 @@ class TestReactorHost(unittest.TestCase):
                               ("feedwater_total_loss", "feedwater_failure")):
             self.assertLess(faults[full]["weight"] * 10,
                             faults[partial]["weight"])
+
+    def test_the_range_backstop_is_reported_once(self):
+        sim = host.ReactorHost(seed=1)
+        r = sim.physics
+        y = r._working()
+        y[0] = phys.N_LIMIT_W
+        for i in range(1, 7):
+            y[i] = 0
+        y[7] = 99000 * phys.TW
+        r._store(y)
+        snap = sim.advance(1, 100.0, 100.0, False, False)
+        self.assertIn(host.RANGE_LIMIT_EVENT, snap["events"])
+        snap = sim.advance(1, 100.0, 100.0, False, False)
+        self.assertNotIn(host.RANGE_LIMIT_EVENT, snap["events"])
 
     def test_validate_reports_the_policy(self):
         d = host.validate(host.DEFAULT_RULES)

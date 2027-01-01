@@ -30,6 +30,7 @@ const DECAY_HEAT_INITIAL_FRAC := 7.0    # % of pre-trip power, just post-trip
 const DECAY_HEAT_TAU_S := 130.0
 const GRID_N := 10
 const MAX_STEPS_PER_TICK := 60
+const RANGE_LIMIT_EVENT := "PHYSICS RANGE LIMIT -- CORE VALUES HELD AT THEIR LIMITS"
 
 ## Electrical output, not thermal: a real turbine-generator is a rated
 ## device, so it never sells more than its nameplate MW regardless of how
@@ -91,6 +92,7 @@ var scram_reason := ""
 var trip_reset := false
 
 var pending_events: Array = []
+var range_reported := false
 var history: Array = []
 
 var _rules_path := RULES_PATH
@@ -315,6 +317,7 @@ func reset(seed_value: int = 0) -> Dictionary:
 	pending_events.clear()
 	pending_events.append("SIMULATION RESET -- REACTOR SUBCRITICAL")
 	history.clear()
+	range_reported = false
 	return snapshot()
 
 
@@ -355,6 +358,11 @@ func _substep(dt: float, operator_scram: bool, faults_enabled: bool) -> void:
 
 	# 3. Integrate the core.
 	core.step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay)
+	# The integrator's last-resort backstop held a value at its range limit.
+	# It never should; if it does, say so once (mirrors reactor_host.py).
+	if core.range_limited and not range_reported:
+		range_reported = true
+		pending_events.append(RANGE_LIMIT_EVENT)
 
 	if not vm_ready:
 		history.append([core.flux_percent(), core.fuel_temp()])

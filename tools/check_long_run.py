@@ -137,8 +137,6 @@ def run_mpmath(steps: int, dps: int = 50) -> dict:
         for i in range(1, 7):
             if out[i] < 0:
                 out[i] = F(0)
-        for i in (7, 8, 9):
-            out[i] = clamp(out[i], F(-50), F(12000))
         return out
 
     n0 = F("1e-6")

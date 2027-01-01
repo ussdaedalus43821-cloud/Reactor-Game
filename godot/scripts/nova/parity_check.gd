@@ -77,6 +77,25 @@ func _initialize() -> void:
 			for f in failures:
 				print("  FAIL  " + String(f))
 
+	# The bare physics core does not depend on the NovaLang backend, so its
+	# traces run once, after both backend laps.
+	var core_traces: Array = doc.get("core_traces", [])
+	if not core_traces.is_empty():
+		failures = []
+		checked = 0
+		print("")
+		print("---- physics core (substeps, splits, range limits) ----")
+		for trace in core_traces:
+			_check_core_trace(trace)
+		print("")
+		if failures.is_empty():
+			print("core parity OK -- %d checks, ReactorCore matches the reference" % checked)
+		else:
+			overall_ok = false
+			print("%d core parity failure(s) out of %d checks:" % [failures.size(), checked])
+			for f in failures:
+				print("  FAIL  " + String(f))
+
 	_finish(0 if overall_ok else 1)
 
 
@@ -205,6 +224,42 @@ func _check_reactor_trace(trace: Dictionary) -> void:
 		_compare_frame(by_index[i], snap, i, label)
 
 	bridge.free()
+
+
+func _check_core_trace(trace: Dictionary) -> void:
+	var label := "core trace " + String(trace["name"])
+	var core := ReactorCore.new()
+	var start: Dictionary = trace["start"]
+	core.load_state(_ints(start["stored"]), _ints(start["rem"]))
+	var dt := String(trace["dt"])
+	var rods := String(trace["rods"])
+	var flow := String(trace["flow"])
+	var load_frac := String(trace["load"])
+	for entry in trace["frames"]:
+		var frame: Dictionary = entry
+		core.step(dt, rods, rods, flow, load_frac, "0", "0")
+		checked += 1
+		var where := "%s step %d" % [label, int(frame["i"])]
+		for key in ["stored", "rem"]:
+			var want: Array = frame[key]
+			var got: Array = core.stored if key == "stored" else core.rem
+			for i in range(10):
+				if str(want[i]) != str(int(got[i])):
+					_fail(where, "%s[%d]" % [key, i], want[i], int(got[i]))
+					return
+		if int(frame["substeps"]) != core.last_substeps:
+			_fail(where, "substeps", frame["substeps"], core.last_substeps)
+			return
+		if bool(frame["range_limited"]) != core.range_limited:
+			_fail(where, "range_limited", frame["range_limited"], core.range_limited)
+			return
+
+
+static func _ints(values: Array) -> Array:
+	var out: Array = []
+	for v in values:
+		out.append(String(v).to_int())
+	return out
 
 
 func _compare_frame(want: Dictionary, got: Dictionary, index: int,
