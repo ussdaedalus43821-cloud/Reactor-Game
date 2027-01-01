@@ -695,6 +695,24 @@ class TestPhysics(unittest.TestCase):
         r._store(y)
         return r
 
+    def test_hot_trips_split_to_the_exact_count(self):
+        # Right after a trip from fuel at 1661 C the stability test needs
+        # about 4.4 parts per 0.05 s step: it gets 5, not the 8 that halving
+        # would give.
+        r = phys.ReactorPhysics()
+        for i in range(2400):
+            rods = 72.0 * min(1.0, i * 0.05 / 60.0)
+            r.step("0.05", rods, rods, 1, 1, 0, 0)
+        y = r._working()
+        y[7] = 1661 * phys.TW
+        r._store(y)
+        counts = []
+        for _ in range(200):
+            r.step("0.05", 0, 0, 1, 1, 0, 0)
+            counts.append(r.last_substeps)
+        self.assertEqual(max(counts), 5)
+        self.assertLess(sum(counts) / len(counts), 5)
+
     def test_a_stiff_state_is_split_and_stays_accurate(self):
         # At 50000 C the Doppler feedback is so negative that one 0.05 s RK4
         # step is unstable. The step splits, and the result agrees with a
@@ -712,12 +730,22 @@ class TestPhysics(unittest.TestCase):
                             abs(get(fine)) / 1000000)
         self.assertFalse(coarse.range_limited)
 
-    def test_normal_operation_never_splits(self):
+    def test_normal_operation_splits_at_most_six_ways(self):
+        # At LAMBDA_STAR = 0.001 s a plant at power never splits a step. One
+        # with the rods in splits each 0.05 s step into 4 when cold, and up
+        # to 6 right after a trip from hot fuel, whose Doppler feedback makes
+        # the reactivity more negative still. Splits are to the exact count
+        # the stability test needs, not the next power of two.
         r = phys.ReactorPhysics()
         for i in range(3000):
             rods = 74.0 * min(1.0, i / 800.0)
             r.step("0.05", rods, rods, 1, 1, 0, 0)
-            self.assertEqual(r.last_substeps, 1)
+            self.assertLessEqual(r.last_substeps, 4)
+            if r.flux_percent_exact > 10:
+                self.assertEqual(r.last_substeps, 1)
+        for _ in range(200):
+            r.step("0.05", 0, 0, 1, 1, 0, 0)
+            self.assertLessEqual(r.last_substeps, 6)
 
     def test_a_state_loaded_above_the_limits_is_held_first(self):
         # Genesis's case: a test that starts the core outside the limits.
@@ -758,13 +786,57 @@ class TestPhysics(unittest.TestCase):
                                         phys.PHYSICS_DT, False),
                          phys.xm.from_decimal("40.2"))
 
-    def test_decay_heat_decays(self):
-        self.assertEqual(phys.decay_heat_pct(100, 0, 7, 130), 7)
-        one_tau = phys.decay_heat_pct(100, 130, 7, 130)
-        self.assertEqual(one_tau, 7 * phys.xm.exp_rat(phys.xm.from_decimal("-1")))
-        self.assertLess(phys.decay_heat_pct(100, 600, 7, 130),
-                        phys.xm.from_decimal("0.07"))
+    def test_decay_heat_follows_way_wigner(self):
+        # Percent of rated power after a trip from 100 %: about 6 % at once,
+        # 1.5 % at ten minutes, 1 % at an hour, 0.7 % at four hours.
+        def pct(seconds):
+            return float(phys.decay_heat_pct(100, seconds * 1000))
+        self.assertAlmostEqual(pct(0), 6.02, places=2)
+        self.assertAlmostEqual(pct(600), 1.53, places=2)
+        self.assertAlmostEqual(pct(3600), 1.01, places=2)
+        self.assertAlmostEqual(pct(4 * 3600), 0.72, places=2)
+        prev = pct(0)
+        for ms in range(50, 20000, 50):
+            now = float(phys.decay_heat_pct(100, ms))
+            self.assertLess(now, prev)
+            prev = now
+        # It scales with the power at the trip and is zero for none.
+        self.assertEqual(phys.decay_heat_pct(50, 60000) * 2,
+                         phys.decay_heat_pct(100, 60000))
+        self.assertEqual(phys.decay_heat_pct(0, 60000), 0)
 
+    def test_iroot5_is_exact(self):
+        for v in (0, 1, 31, 32, 33, 10 ** 60 - 1, 10 ** 60, 10 ** 63 // 7):
+            r = phys.iroot5(v)
+            self.assertLessEqual(r ** 5, v)
+            self.assertGreater((r + 1) ** 5, v)
+
+    def test_post_scram_power_tracks_the_real_generation_time(self):
+        # LAMBDA_STAR is a stand-in (0.001 s) for the real 0.00002 s. This
+        # measures the gap instead of assuming it: both cores run the same
+        # rod program, a 60 s ramp to 72 %, a hold to 120 s, then all rods
+        # in, and flux is compared 1, 5, 10 and 30 s after the trip. The
+        # stand-in stays within 3 % (measured: 0.4, 1.1, 1.6 and 2.4 %; under
+        # 0.5 % once the plant has settled for 300 s). The old 0.01 s
+        # stand-in was off by more than 10 % at 30 s.
+        def run(generation_time):
+            r = phys.ReactorPhysics(generation_time)
+            for i in range(2400):
+                rods = 72.0 * min(1.0, i * 0.05 / 60.0)
+                r.step("0.05", rods, rods, 1, 1, 0, 0)
+            out = []
+            for i in range(1, 601):
+                r.step("0.05", 0, 0, 1, 1, 0, 0)
+                if i in (20, 100, 200, 600):
+                    out.append(r.flux_percent_exact)
+            return out
+        real = run(phys.LAMBDA_STAR_REAL)
+        stand_in = run(phys.LAMBDA_STAR)
+        old = run("0.01")
+        for got, want in zip(stand_in, real):
+            self.assertLess(abs(got - want) / want, phys.xm.from_decimal("0.03"))
+        self.assertGreater(abs(old[-1] - real[-1]) / real[-1],
+                           phys.xm.from_decimal("0.10"))
 
 # ==========================================================================
 # The reference reactor host
@@ -964,9 +1036,10 @@ class TestReactorHost(unittest.TestCase):
                               % (fault, events))
 
     def test_full_losses_are_rarer_than_partial_ones(self):
-        faults = {f["name"]: f for f in parse(
-            open(os.path.join(host.RULES_DIR, "reactor_rules.nova"),
-                 encoding="utf-8").read(), "reactor_rules.nova").faults}
+        with open(os.path.join(host.RULES_DIR, "reactor_rules.nova"),
+                  encoding="utf-8") as fh:
+            faults = {f["name"]: f for f in
+                      parse(fh.read(), "reactor_rules.nova").faults}
         for full, partial in (("turbine_trip", "turbine_runback"),
                               ("feedwater_total_loss", "feedwater_failure")):
             self.assertLess(faults[full]["weight"] * 10,

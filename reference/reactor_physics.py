@@ -14,11 +14,13 @@ carried as an integer remainder. No binary float enters the step.
 Step control. A step of any length is split into equal substeps no longer
 than MAX_SUBSTEP (0.05 s), so step(5) runs as 100 substeps of 0.05 s and
 gives the same answer as 100 calls of step(0.05). A substep that the
-stability test (_stable) says is too long for explicit RK4 -- a very
+stability test (_split_count) says is too long for explicit RK4 -- a very
 negative reactivity, or a very high power driving the Doppler feedback --
-is halved, and each half is tested again from its own start, down to
-MAX_SPLIT_DEPTH halvings. The test and every split are integer
-arithmetic, so the schedule is the same in both languages.
+is split into exactly as many equal parts as the test asks for (at most
+MAX_SPLIT_K at a time), and each part is tested again from its own start,
+until a 0.05 s step has been cut at most MAX_SPLIT_FACTOR ways. The test
+and every split are integer arithmetic, so the schedule is the same in
+both languages.
 
 Range limits. Every RK4 stage and every result is checked against
 N_LIMIT_W, C_LIMIT_W and T_LIMIT_W before it is used. Inside those limits
@@ -52,9 +54,25 @@ BETA_I = [xm.from_decimal(x) for x in BETA_I_TEXT]
 LAMBDA_I = [xm.from_decimal(x) for x in LAMBDA_I_TEXT]
 BETA_TOTAL = sum(BETA_I, Fraction(0))
 
-# See the previous model note: generation time is lengthened so explicit
-# RK4 stays stable at dt = 0.05 s.
-LAMBDA_STAR = xm.from_decimal("0.01")
+# Prompt-neutron generation time.
+#
+# TEMPORARY STAND-IN, NOT THE REAL VALUE. A thermal reactor's real
+# generation time is about 0.00002 s (LAMBDA_STAR_REAL). At that value the
+# kinetics are so stiff that explicit RK4 needs 16 substeps per 0.05 s at
+# power and 256 after a SCRAM, far too slow for the GDScript core. 0.001 s
+# is 50 times the real value, costs nothing at power and 4 substeps when
+# shut down, and puts post-SCRAM power within a few percent of the real
+# value after a trip from steady operation
+# (test_post_scram_power_tracks_the_real_generation_time measures the gap).
+# The old stand-in, 0.01 s, was 30 % off there. It is NOT close during a
+# fast rod pull: the prompt pulse lands at a different time, and power
+# after the trip can be tens of percent off (see "Known limitation: fast
+# rod pulls" in docs/ARCHITECTURE.md).
+#
+# PLAN: move to LAMBDA_STAR_REAL when the physics core moves into the C++
+# GDExtension plugin, where the extra substeps are affordable.
+LAMBDA_STAR = xm.from_decimal("0.001")
+LAMBDA_STAR_REAL = xm.from_decimal("0.00002")
 
 PHYSICS_DT = xm.from_decimal("0.05")
 PHYSICS_HZ = 20
@@ -116,28 +134,42 @@ MIN_N_W = 10000                # 1e-12 flux == 1e-14 n, at NW = 1e18
 # Substep control (see the module docstring).
 MAX_SUBSTEP_NUM = 1            # 0.05 s, as a fraction of a second
 MAX_SUBSTEP_DEN = 20
-MAX_SPLIT_DEPTH = 12           # a 0.05 s substep can split into 4096
+MAX_SPLIT_FACTOR = 4096        # a 0.05 s substep can be cut at most 4096 ways
+MAX_SPLIT_K = 16               # ... and at most 16 ways at a time
 # Stability test, for a substep of h seconds:
 #   h * (|rho - beta| / Lambda + STIFF_RATE_BASE) <= 1
 #   h^2 * STIFF_COUPLING * n <= 1
-# |rho - beta| / Lambda in 1/s is |rho - beta|_upcm / 1e9 (Lambda = 0.01).
-# STIFF_RATE_BASE covers the fastest precursor (3.01/s) and the thermal
-# rates (0.8 + 0.15 + 0.33/s). STIFF_COUPLING is the Doppler loop gain,
-# |alpha_fuel| / Lambda * (100 / C_fuel) = 1.8e-5 / 0.01 * 50 = 0.09 per s^2
-# per unit n, rounded up to 1/10. Explicit RK4 is stable to about 2.8 on
-# both axes, so these keep a factor of about 2.8 in hand.
-STIFF_RATE_BASE_UPCM = 4 * 1000000000     # 4 /s, in the same units
-STIFF_COUPLING_DEN = 10                    # 0.1 per s^2 per unit n
+# |rho - beta| / Lambda in 1/s is |rho - beta|_upcm / lam_div, where
+# lam_div = 1e11 * Lambda (1e8 at Lambda = 0.001). STIFF_RATE_BASE covers
+# the fastest precursor (3.01/s) and the thermal rates (0.8 + 0.15 +
+# 0.33/s). STIFF_COUPLING is the Doppler loop gain, |alpha_fuel| / Lambda *
+# (100 / C_fuel) = 9e-4 / Lambda per s^2 per unit n, rounded up to 1e-3 /
+# Lambda. Explicit RK4 is stable to about 2.8 on both axes, so these keep a
+# factor of about 2.8 in hand.
+STIFF_RATE_BASE = 4                        # /s
 
 # Range limits, in working units. n <= 1e5 (flux 1e7 %), each precursor
-# <= 1e6, |temperature| <= 1e5 degC. At these limits the widest product in
-# _derivs is about 1.6e35, under the GDScript wide integer's 1e36, and the
-# widest stored value is 1e18, under 2^63.
+# <= 5e6 (group 2 holds about 47 n at equilibrium at Lambda = 0.001),
+# |temperature| <= 1e5 degC. At these limits the widest product in _derivs
+# is about 1.6e35, under the GDScript wide integer's 1e36, and the widest
+# stored value is 5e18, under 2^63.
 N_LIMIT_W = 100000 * NW
-C_LIMIT_W = 1000000 * NW
+C_LIMIT_W = 5000000 * NW
 T_LIMIT_W = 100000 * TW
 
 BACKEND = "exact"
+
+
+def lambda_div(generation_time) -> int:
+    """1e11 * Lambda: the divisor that turns (rho - beta) in micro-pcm times
+    n into dn/dt (reactivity fraction = upcm / 1e11). Must be an integer."""
+    r = as_rat(generation_time) * 100000000000
+    if r.denominator != 1 or r <= 0:
+        raise ValueError("generation time must be a positive multiple of 1e-11 s")
+    return r.numerator
+
+
+LAMBDA_DIV = 100000000         # lambda_div(LAMBDA_STAR), mirrored in GDScript
 
 
 def clamp(v, lo, hi):
@@ -244,16 +276,17 @@ def _derivs(y, p):
     fuel, mod, out = y[7], y[8], y[9]
     rho = total_reactivity_upcm(p["rod_a"], p["rod_b"], fuel, mod, p["xenon"])
 
-    # dn = ((rho_pcm - beta_pcm) / 1000) * n + sum(lambda_i * C_i)
-    # rho_pcm = rho_upcm / 1e6, so (rho_upcm - beta_upcm) * n / 1e9
-    dn = mul_div(rho - BETA_TOTAL_UPCM, n, 1000000000)
+    # dn = ((rho - beta) / Lambda) * n + sum(lambda_i * C_i), with the
+    # reactivities in micro-pcm: (rho_upcm - beta_upcm) * n / (1e11 * Lambda)
+    lam = p["lam"]
+    dn = mul_div(rho - BETA_TOTAL_UPCM, n, lam)
     for i in range(6):
         dn += mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN)
 
     result = [dn, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     for i in range(6):
-        # (beta_i / Lambda) * n = beta_upcm * n / 1e9, Lambda = 0.01
-        produced = mul_div(BETA_UPCM[i], n, 1000000000)
+        # (beta_i / Lambda) * n = beta_upcm * n / (1e11 * Lambda)
+        produced = mul_div(BETA_UPCM[i], n, lam)
         decayed = mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN)
         result[1 + i] = produced - decayed
 
@@ -331,15 +364,30 @@ def _hold_at_limits(y):
     return y, held
 
 
-def _stable(y, h_num, h_den, p) -> bool:
-    """Integer stability test for an RK4 substep of h_num/h_den seconds."""
+def _split_count(y, h_num, h_den, p) -> int:
+    """How many equal parts an RK4 substep of h_num/h_den seconds must be
+    cut into for the stability test to pass, between 1 and MAX_SPLIT_K:
+        h * (|rho - beta| / Lambda + STIFF_RATE_BASE) <= 1
+        h^2 * n * 1e-3 / Lambda <= 1
+    1 means the substep is stable as it is. A part may still need cutting
+    again, because the state changes across the substep."""
     rho = total_reactivity_upcm(p["rod_a"], p["rod_b"], y[7], y[8], p["xenon"])
-    rate = abs(rho - BETA_TOTAL_UPCM) + STIFF_RATE_BASE_UPCM
-    if h_num * rate > h_den * 1000000000:
-        return False
-    # h^2 * n / 10 <= 1, with n = y[0] / NW
+    lam = p["lam"]
+    rate = abs(rho - BETA_TOTAL_UPCM) + STIFF_RATE_BASE * lam
+    # Rate test: k >= h * rate, i.e. k * h_den * lam >= h_num * rate.
+    k = (h_num * rate + h_den * lam - 1) // (h_den * lam)
+    if k >= MAX_SPLIT_K:
+        return MAX_SPLIT_K
+    # Coupling test, with n = y[0] / NW and Lambda = lam / 1e11:
+    # k^2 * h_den^2 * lam * (NW / 1e6) >= h_num^2 * n_w * 100 (both sides
+    # divided by 1e6 so the GDScript wide integers stay well under 1e36).
     n_w = y[0] if y[0] > 0 else 0
-    return h_num * h_num * n_w <= h_den * h_den * STIFF_COUPLING_DEN * NW
+    need = h_num * h_num * n_w * 100
+    unit = h_den * h_den * lam * (NW // 1000000)
+    k = max(k, 1)
+    while k < MAX_SPLIT_K and k * k * unit < need:
+        k += 1
+    return k
 
 
 def _rk4(y, dt_num, dt_den, p, force=False):
@@ -381,19 +429,29 @@ def _rk4(y, dt_num, dt_den, p, force=False):
     return _floors(out), held
 
 
-def _integrate(y, h_num, h_den, p, depth):
-    """Advance y by h_num/h_den seconds, halving while the substep is too
-    long. Returns (state, held, substeps)."""
-    if depth < MAX_SPLIT_DEPTH and not _stable(y, h_num, h_den, p):
-        y, held_a, n_a = _integrate(y, h_num, 2 * h_den, p, depth + 1)
-        y, held_b, n_b = _integrate(y, h_num, 2 * h_den, p, depth + 1)
-        return y, held_a or held_b, n_a + n_b
-    out, held = _rk4(y, h_num, h_den, p, force=depth >= MAX_SPLIT_DEPTH)
+def _integrate(y, h_num, h_den, p, budget):
+    """Advance y by h_num/h_den seconds, cutting the substep into as many
+    equal parts as _split_count asks for while budget (how many more ways it
+    may still be cut) allows. Returns (state, held, substeps)."""
+    if budget >= 2:
+        k = min(_split_count(y, h_num, h_den, p), budget)
+        if k > 1:
+            return _integrate_parts(y, h_num, h_den, p, k, budget)
+    out, held = _rk4(y, h_num, h_den, p, force=budget < 2)
     if out is None:
-        y, held_a, n_a = _integrate(y, h_num, 2 * h_den, p, depth + 1)
-        y, held_b, n_b = _integrate(y, h_num, 2 * h_den, p, depth + 1)
-        return y, held_a or held_b, n_a + n_b
+        # A stage left the range limits: halve and try again.
+        return _integrate_parts(y, h_num, h_den, p, 2, budget)
     return out, held, 1
+
+
+def _integrate_parts(y, h_num, h_den, p, k, budget):
+    held_any = False
+    total = 0
+    for _ in range(k):
+        y, held, n = _integrate(y, h_num, h_den * k, p, budget // k)
+        held_any = held_any or held
+        total += n
+    return y, held_any, total
 
 
 def reduce_ratio(num: int, den: int) -> tuple[int, int]:
@@ -430,16 +488,19 @@ class ReactorPhysics:
     """Integrates the core. Owns no policy -- rods are handed to it as
     positions, faults as flow/load/xenon multipliers."""
 
-    def __init__(self):
+    def __init__(self, generation_time=LAMBDA_STAR):
+        # The game always runs LAMBDA_STAR. Tests build a second core at
+        # LAMBDA_STAR_REAL to measure how far the stand-in is off.
+        self.lam_div = lambda_div(generation_time)
         self.reset()
 
     def reset(self):
         n_w = NW // 1000000          # n = 1e-6
         y = [n_w]
         for i in range(6):
-            # C = beta / (Lambda * lambda) * n = beta_upcm * n_w / (1e9 * lambda)
-            # Lambda = 0.01, beta = beta_upcm / 1e11, so beta/Lambda = beta_upcm / 1e9
-            produced = mul_div(BETA_UPCM[i], n_w, 1000000000)
+            # C = beta / (Lambda * lambda) * n; beta = beta_upcm / 1e11, so
+            # beta / Lambda = beta_upcm / (1e11 * Lambda)
+            produced = mul_div(BETA_UPCM[i], n_w, self.lam_div)
             y.append(mul_div(produced, LAMBDA_DEN, LAMBDA_NUM[i]))
         cold = 270 * TW
         y.extend([cold, cold, cold])
@@ -547,8 +608,9 @@ class ReactorPhysics:
             "load": as_micro(load_frac),
             "xenon": as_upcm(xenon_pcm),
             "decay": as_micro(decay_heat_pct),
+            "lam": self.lam_div,
         }
-        # Equal substeps of at most 0.05 s, each halved further if _stable
+        # Equal substeps of at most 0.05 s, each cut further if _split_count
         # says so. range_limited latches until reset() if any value ever
         # had to be held at a range limit.
         count = substep_count(dt_num, dt_den)
@@ -561,7 +623,7 @@ class ReactorPhysics:
             self.range_limited = True
         substeps = 0
         for _ in range(count):
-            y, held, n = _integrate(y, h_num, h_den, p, 0)
+            y, held, n = _integrate(y, h_num, h_den, p, MAX_SPLIT_FACTOR)
             substeps += n
             if held:
                 self.range_limited = True
@@ -598,10 +660,71 @@ def drive_rod(position, target, dt, stuck: bool):
     return Fraction(stepped, RS)
 
 
-def decay_heat_pct(flux_pct_at_scram, seconds_since_scram,
-                   initial_frac, tau_s) -> Fraction:
-    frac = as_rat(flux_pct_at_scram) / 100
-    if frac < 0:
-        frac = Fraction(0)
-    exponent = -as_rat(seconds_since_scram) / as_rat(tau_s)
-    return as_rat(initial_frac) * frac * xm.exp_rat(exponent)
+# --------------------------------------------------------------------------
+# Decay heat after a SCRAM
+# --------------------------------------------------------------------------
+#
+# Way-Wigner, as given in Glasstone and Sesonske:
+#     P(t) / P0 = 0.0622 * (t^-0.2 - (t + T)^-0.2)
+# t is seconds since shutdown and T how long the core ran before it. The
+# game's plant is taken to have run for a year (DECAY_T_OPERATE_MS), which
+# is the long-run equilibrium. The formula has no value at t = 0, so t is
+# counted from one second before the trip: 6.0 % just after the trip, 1.5 %
+# at 10 minutes, 1.0 % at an hour, 0.7 % at four hours.
+#
+# Exact and deterministic: t^-0.2 is an integer fifth root at DECAY_SCALE,
+# worked out for whole seconds only and joined by straight lines in between
+# (half-up rounding), so each value is computed once per second of shutdown.
+
+DECAY_COEF_NUM = 622           # 0.0622
+DECAY_COEF_DEN = 10000
+DECAY_T_OFFSET_MS = 1000
+DECAY_T_OPERATE_MS = 31536000000   # 365 days
+DECAY_SCALE = 1000000000000        # r(x) = x^-0.2 held at 1e-12
+
+
+def iroot5(v: int) -> int:
+    """Largest integer r with r^5 <= v, for v >= 0. Newton's method from an
+    upper bound, in integers only, so both languages take the same steps."""
+    if v < 2:
+        return v
+    r = 10 ** ((len(str(v)) + 4) // 5)        # 10^ceil(digits/5) >= v^(1/5)
+    while True:
+        s = (4 * r + v // (r ** 4)) // 5
+        if s >= r:
+            return r
+        r = s
+
+
+def _inv_fifth_root_ms(x_ms: int) -> int:
+    """(x_ms / 1000 s)^-0.2 at DECAY_SCALE, rounded down."""
+    return iroot5((1000 * DECAY_SCALE ** 5) // x_ms)
+
+
+def decay_fraction_scaled(whole_s: int) -> int:
+    """P / P0 at DECAY_SCALE, whole_s seconds after the trip."""
+    t_ms = whole_s * 1000 + DECAY_T_OFFSET_MS
+    r_now = _inv_fifth_root_ms(t_ms)
+    r_then = _inv_fifth_root_ms(t_ms + DECAY_T_OPERATE_MS)
+    return xm.round_half_up((r_now - r_then) * DECAY_COEF_NUM, DECAY_COEF_DEN)
+
+
+_decay_cache = [-1, 0, 0]      # [whole second k, f(k), f(k + 1)]
+
+
+def decay_heat_pct(flux_pct_at_scram, ms_since_scram: int) -> Fraction:
+    """Decay heat in percent of rated power, ms_since_scram after a trip from
+    flux_pct_at_scram percent."""
+    p0 = as_rat(flux_pct_at_scram)
+    if p0 < 0:
+        p0 = Fraction(0)
+    ms = max(0, int(ms_since_scram))
+    k = ms // 1000
+    if _decay_cache[0] != k:
+        _decay_cache[0] = k
+        _decay_cache[1] = decay_fraction_scaled(k)
+        _decay_cache[2] = decay_fraction_scaled(k + 1)
+    f_k, f_k1 = _decay_cache[1], _decay_cache[2]
+    within = ms - k * 1000
+    frac = f_k + xm.round_half_up((f_k1 - f_k) * within, 1000)
+    return Fraction(xm.round_half_up(as_micro(p0) * frac, DECAY_SCALE), RS)

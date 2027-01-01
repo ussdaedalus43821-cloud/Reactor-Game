@@ -261,8 +261,10 @@ rule state_steady priority 54 {
     then  set state = "STEADY"
 }
 
-# Once decay heat has died away the trip is cleared and the operator gets
-# the rod drives back. Until then the sliders are dead and the rods stay in.
+# Ten minutes after a trip it is cleared and the operator gets the rod drives
+# back. Until then the sliders are dead and the rods stay in. Decay heat is
+# still about 1.5 % of the pre-trip power at that point, and keeps falling
+# slowly (about 1 % at an hour), so the coolant has to keep running.
 rule cooldown_complete priority 50 edge {
     when  scram and running and scram_elapsed >= scram_cooldown_s
     then  reset_trip()

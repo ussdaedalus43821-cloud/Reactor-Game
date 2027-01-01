@@ -48,8 +48,6 @@ RULES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 DEFAULT_RULES = "reactor_rules.nova"
 
 MAX_STEPS_PER_TICK = 60
-DECAY_HEAT_INITIAL_FRAC = 7.0
-DECAY_HEAT_TAU_S = 130.0
 GRID_N = 10
 RANGE_LIMIT_EVENT = "PHYSICS RANGE LIMIT -- CORE VALUES HELD AT THEIR LIMITS"
 
@@ -233,9 +231,8 @@ class ReactorHost:
         # 2. Decay heat keeps the core warm long after the rods are in.
         decay = phys.as_rat(0)
         if self.scram:
-            elapsed_s = phys.as_rat(self.t_ms - self.scram_t_ms) / 1000
-            decay = phys.decay_heat_pct(self.flux_at_scram, elapsed_s,
-                                        DECAY_HEAT_INITIAL_FRAC, DECAY_HEAT_TAU_S)
+            decay = phys.decay_heat_pct(self.flux_at_scram,
+                                        self.t_ms - self.scram_t_ms)
 
         # 3. Integrate the core.
         self.physics.step(dt, self.rod_a, self.rod_b, self.flow_frac,

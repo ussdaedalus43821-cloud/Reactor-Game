@@ -210,10 +210,16 @@ do.
 of at most 0.05 s, so `step(5)` is exactly 100 calls of `step(0.05)`. Before
 each substep an integer stability test checks two things: how negative the
 reactivity is, and how hard high power is driving the Doppler feedback. If
-the substep is too long for explicit RK4, it is halved, and each half is
-tested again, down to 12 halvings. In normal play nothing is ever split.
+the substep is too long for explicit RK4, it is cut into exactly as many
+equal parts as the test asks for (at most 16 at a time), and each part is
+tested again, until a 0.05 s step has been cut at most 4096 ways. Cutting
+to the exact count, not the next power of two, cuts a hot trip's
+substeps by about a third. At power nothing is split. After a trip in
+normal play a step runs as 4 to 6 substeps; in accidents it takes more
+(Genesis measured up to 8 for a plant tripped from 1661 °C fuel, up to 10
+from 2594 °C, and up to 11 after a fast rod pull).
 Every RK4 stage is also checked against range limits (n at most 1e5, each
-precursor at most 1e6, temperature within 1e5 °C). Inside those, no value
+precursor at most 5e6, temperature within 1e5 °C). Inside those, no value
 can overflow GDScript's 36-digit wide integers or its 64-bit stored state.
 If a value still lands outside at the deepest split, it is held at the
 limit, and the host logs `PHYSICS RANGE LIMIT` once. The old 12000 °C
@@ -221,13 +227,45 @@ ceiling, applied at every RK4 stage, is gone, because it was hiding
 instability rather than modelling anything. `conformance.json`'s
 `core_traces` pin the splits and the backstop integer for integer in Godot.
 
-**`LAMBDA_STAR = 0.01`.** The real prompt-neutron generation time of a
-thermal reactor is about 2×10⁻⁵ s. At a 0.05 s step that makes the kinetics
-equation far too stiff for explicit RK4 — stability needs `|dt·λ| < 2.785`,
-and the true value violates it by about a hundredfold. Lengthening the
-generation time keeps the six-group structure and the dynamics an operator
-feels, at a step the panel can run at. The honest alternative is an
-implicit integrator, which is a much larger change for a game.
+**`LAMBDA_STAR = 0.001` is a temporary stand-in, not the real value.** The
+real prompt-neutron generation time of a thermal reactor is about
+0.00002 s (`LAMBDA_STAR_REAL`). At that value the kinetics equation is far
+too stiff for explicit RK4 at a 0.05 s step: stability needs
+`|dt·λ| < 2.785`, so the step splitter would run 16 substeps per step at
+power and 256 with the rods in, much too slow for the GDScript core. 0.001 s
+(50 times the real value) costs nothing at power and 4 to 6 substeps while
+the rods are in during normal play (more in accidents, see above). `test_post_scram_power_tracks_the_real_generation_time`
+measures what that costs in realism for a trip from steady operation (a
+60 s ramp to 72 %, held to 120 s): power 1, 5, 10 and 30 s after the trip
+stays within 3 % of a core run at the real value (0.4 to 2.4 % measured,
+under 0.5 % once the plant has settled). The earlier stand-in, 0.01 s, was
+more than 10 % off there. Genesis found trips from hot held power (914 and
+1661 °C) within 0.33 %.
+
+**Known limitation: fast rod pulls.** The 3 % figure is for trips from
+steady operation only. During a fast rod pull the stand-in's longer
+generation time slows the prompt power rise and shifts the prompt pulse
+against the Doppler feedback, so the two cores reach the trip at different
+points on the pulse. Genesis measured power at the trip 86 % low to 618 %
+high, and 30 s later up to 55 % off, for pulls of 0.25 to 4 s toward 100 %.
+A small pull (72 % to 74 %, nearly one beta) was 8.5 % low one second
+later. Pulls toward 100 % lasting 1 s or longer were within about 6 % from
+one second after the trip on. The stand-in also makes accident transients faster than under
+0.01 s: a rapid withdrawal from start-up trips and melts down sooner, and
+the stuck-rod test now ends in a meltdown. Revisit all of this with the
+real value in the C++ core.
+
+**Plan:** move to the real 0.00002 s when the physics core moves into the
+C++ GDExtension plugin, where the extra substeps are affordable.
+
+**Decay heat** after a trip follows Way-Wigner, `P/P0 = 0.0622 ·
+(t^-0.2 − (t + T)^-0.2)`, for a plant that ran a year (`T`), with `t`
+counted from one second before the trip. That's about 6 % at once, 1.5 % at
+ten minutes, 1 % at an hour and 0.7 % at four hours. `t^-0.2` is an exact
+integer fifth root, worked out once per second of shutdown and joined by
+straight lines in between, so it is the same in both languages. The old
+model, 7 % falling with a 130 s time constant, was gone (0.07 %) after ten
+minutes.
 
 **Cubic rod worth.** `bank_worth_pcm` is cubic in withdrawal, so 90 %→100 %
 is worth roughly fifty times what 0 %→10 % is. That single non-linearity is
