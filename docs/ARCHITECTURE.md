@@ -129,8 +129,8 @@ even though the panel polls at 60.
 ### The one-step lag
 
 Within a substep the core is integrated *before* the policy runs, so
-NovaLang's outputs (coolant flow, turbine load, xenon worth, which bank is
-seized) apply to the *next* substep. That is a deliberate 50 ms lag: it
+NovaLang's outputs (coolant flow, turbine load, any extra xenon worth, which
+bank is seized) apply to the *next* substep. That is a deliberate 50 ms lag: it
 keeps the loop acyclic and matches how a real protection system samples a
 plant.
 
@@ -266,6 +266,31 @@ integer fifth root, worked out once per second of shutdown and joined by
 straight lines in between, so it is the same in both languages. The old
 model, 7 % falling with a 130 s time constant, was gone (0.07 %) after ten
 minutes.
+
+**Xenon-135** is modelled in the core, not in the rules. Iodine-135 comes
+from fission (95.3 % of the xenon arrives this way) and decays to xenon
+with a 6.57 h half-life; xenon also comes straight from fission (4.7 %),
+decays with a 9.14 h half-life, and is burned off by neutrons (7.95e-5 /s at
+100 % flux). Iodine and xenon are kept as fractions of their 100 % flux
+equilibrium, at 1e-12, and stepped once per 0.05 s substep after the
+kinetics, with an exact integer Heun step that uses the flux at both ends
+of the substep. Full-power equilibrium xenon is worth 2700 pcm, and after a
+trip from equilibrium it climbs to about twice that before it decays.
+`core_traces` pin the build-up, the rise after a trip and the range
+backstop in both languages, integer for integer.
+
+**`XENON_TIME_SCALE = 60` is a temporary stand-in, not real timing.** Real
+xenon takes about 9 hours to build to half strength and peaks 9 to 11
+hours after a trip, far longer than a 15-minute shift (from a clean start a
+real shift would build only about 16 pcm). At 60 times real speed it builds
+to about 1,900 pcm over a shift at 100 %, so the operator has to withdraw
+rods (from 72 % to about 78 %) to hold power, and after a trip it peaks
+about 9 minutes later. Only the time axis is scaled: the equilibrium and
+peak worths are the real ones. `XENON_TIME_SCALE = 1` gives the real
+timing. The old `xenon_poisoning` fault (400 pcm in 60 s) is gone, since
+real xenon cannot move that fast; `xenon_pcm` stays as an output a mod's
+rules can set to add reactivity on top of the core's own xenon, and
+`xenon_worth_pcm` is a new input with the core's xenon worth.
 
 **Cubic rod worth.** `bank_worth_pcm` is cubic in withdrawal, so 90 %→100 %
 is worth roughly fifty times what 0 %→10 % is. That single non-linearity is

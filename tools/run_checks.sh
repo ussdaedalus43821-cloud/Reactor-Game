@@ -8,7 +8,7 @@
 #   check_project.py  the Godot project is structurally sound, Python-free,
 #                     and every .nova policy parses
 #   --selftest        a headless five-minute reactor run
-#   check_shifts.py   six 15-minute shifts with faults on must all be won
+#   check_shifts.py   six 15-minute shifts with faults on: none lost, except to a rare full loss
 #
 # The one thing this cannot do is run GDScript. For that:
 #   godot --headless --path godot --script res://scripts/nova/parity_check.gd

@@ -135,13 +135,13 @@ get away from you.
   out until it has died away.
 * **`R`** starts a new shift after a meltdown or a win.
 * Every 45–90 s the fault injector picks something: a turbine runback (load
-  cut to 50 %), a feedwater pump failure (one of four pumps lost), a seized
-  rod bank, xenon poisoning. You can ride all of these out. Rarely it picks
+  cut to 50 %), a feedwater pump failure (one of four pumps lost) or a seized
+  rod bank. You can ride all of these out. Rarely it picks
   a full loss instead, a turbine trip or all feedwater pumps lost, and the
   plant trips on its own the moment it happens, as a real one would.
 * Don't want to wait for the injector? Force any of them yourself with
-  **`1`/`2`/`3`/`4`** (rod stuck / turbine runback / feedwater pump failure /
-  xenon poisoning) or **`5`/`6`** (full turbine trip / all feedwater pumps
+  **`1`/`2`/`3`** (rod stuck / turbine runback / feedwater pump failure) or
+  **`5`/`6`** (full turbine trip / all feedwater pumps
   lost, both SCRAM at power) and clear whatever's running with **`0`**. **`E`/`D`** and
   **`T`/`G`** drag the coolant-flow and turbine-load valves by hand — push
   either below 100 % and it overrides the fault injector outright; push it
@@ -155,6 +155,14 @@ get away from you.
   still coming off the core as it cools. **SHIFT $** is cumulative revenue
   at a flat rate per MWh of that same output, so a trip or a choked valve
   costs cash, not just safety margin.
+
+* **Xenon-135** builds up as you run at power and eats reactivity, so to hold
+  your power you have to keep withdrawing rods as the shift goes on (from
+  72 % to about 78 % by the end of a shift at 100 %). After a SCRAM it keeps
+  building for about 9 minutes before it decays, which makes a restart
+  harder. **XENON WORTH** in the readouts shows how much it is costing you.
+  Xenon here builds 60 times faster than in a real plant, so that it shows
+  within a 15-minute shift; the amounts are the real ones.
 
 Hold fuel temperature under 2800 °C for 15:00 and you survive the shift.
 Let it sit above that for five continuous seconds and the core disassembles.

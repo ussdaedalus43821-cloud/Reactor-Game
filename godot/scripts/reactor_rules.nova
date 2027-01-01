@@ -77,10 +77,6 @@ params {
     fault_gap_min_s       = 45.0
     fault_gap_max_s       = 90.0
 
-    # ---- xenon ----
-    xenon_max_pcm         = 400.0
-    xenon_ramp_s          = 60.0
-
     # ---- optional autopilot (0 = manual, the default) ----
     auto_rod_control      = 0.0
     auto_target_power_pct = 100.0
@@ -94,7 +90,8 @@ effects {
     flow_frac       = 1.0
     load_frac       = 1.0
     stuck_bank      = ""
-    xenon_pcm       = 0.0   persistent
+    xenon_pcm       = 0.0   # extra reactivity a mod can add; the core
+                            # models xenon-135 itself
     stuck_bank_pick = "A"   persistent
 }
 
@@ -272,15 +269,6 @@ rule cooldown_complete priority 50 edge {
 }
 
 # ==========================================================================
-# XENON -- keeps decaying after the poisoning fault clears
-# ==========================================================================
-
-rule xenon_recovery priority 20 {
-    when  active_fault != "xenon_poisoning" and xenon_pcm < 0.0
-    then  set xenon_pcm = min(0.0, xenon_pcm + (xenon_max_pcm / xenon_ramp_s) * dt)
-}
-
-# ==========================================================================
 # OPTIONAL AUTOPILOT -- set auto_rod_control = 1 in params to enable
 # ==========================================================================
 
@@ -325,10 +313,6 @@ fault feedwater_total_loss weight 0.05 duration 45.0 label "ALL FEEDWATER PUMPS 
 
 fault rod_stuck weight 1.0 duration 35.0 label "CONTROL ROD BANK STUCK" {
     set stuck_bank = stuck_bank_pick
-}
-
-fault xenon_poisoning weight 1.0 duration 60.0 label "XENON POISONING" {
-    set xenon_pcm = 0.0 - xenon_max_pcm * ramp(fault_elapsed / xenon_ramp_s)
 }
 
 # The bank a stuck-rod fault seizes is latched once, on the rising edge of

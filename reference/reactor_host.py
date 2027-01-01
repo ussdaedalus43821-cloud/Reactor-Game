@@ -262,6 +262,7 @@ class ReactorHost:
             "pressure_mpa": self.physics.pressure,
             "reactivity_pcm": self.physics.reactivity_pcm_float,
             "decay_heat_pct": self._bound(decay),
+            "xenon_worth_pcm": self.physics.xenon_worth_pcm,
             "rod_a": self._bound(self.rod_a),
             "rod_b": self._bound(self.rod_b),
             "rod_target_a": self._bound(self.rod_target_a),
@@ -275,7 +276,7 @@ class ReactorHost:
         }
         # dt goes to NovaLang as the same bounded float Godot passes (0.05).
         # Passed as a Fraction, it was a value NovaLang has no type for, and
-        # every rule that reads dt (xenon_recovery, auto_regulate) failed.
+        # every rule that reads dt (auto_regulate) failed.
         if not self.vm.tick(self._bound(dt), inputs, faults_enabled):
             self.error = self.vm.error
             self.pending_events.append("CONTROL LOGIC FAULT -- " + self.vm.error)
@@ -381,6 +382,8 @@ class ReactorHost:
             "pressure_mpa_text": self.exact_text(self.physics.pressure_exact),
             "reactivity_pcm": self.physics.reactivity_pcm_float,
             "reactivity_pcm_text": self.exact_text(self.physics.reactivity_pcm),
+            "xenon_pcm_text": self.exact_text(self.xenon_pcm
+                                              + self.physics.xenon_worth_pcm_exact),
             "rod_a": self._bound(self.rod_a),
             "rod_a_text": self.exact_text(self.rod_a, 6),
             "rod_b": self._bound(self.rod_b),
@@ -388,7 +391,10 @@ class ReactorHost:
             "rod_target_b": self._bound(self.rod_target_b),
             "flow_frac": self._bound(self.flow_frac),
             "load_frac": self._bound(self.load_frac),
-            "xenon_pcm": self._bound(self.xenon_pcm),
+            # The xenon the operator sees: the core's own xenon-135 plus any
+            # extra a mod's rules add through xenon_pcm.
+            "xenon_pcm": self._bound(self.xenon_pcm
+                                     + self.physics.xenon_worth_pcm_exact),
             "stuck_bank": self.stuck_bank,
             "scram": self.scram,
             "scram_elapsed": self._bound(self.scram_elapsed_exact),

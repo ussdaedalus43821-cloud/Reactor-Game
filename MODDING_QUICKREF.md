@@ -61,8 +61,6 @@ python3 reference/reactor_host.py --validate --rules reactor_rules.nova
 | `scram_cooldown_s` | 600.0 | Seconds locked out after a SCRAM. |
 | `fault_first_min_s` / `_max_s` | 45.0 / 90.0 | First fault timing window. |
 | `fault_gap_min_s` / `_max_s` | 45.0 / 90.0 | Gap between faults. |
-| `xenon_max_pcm` | 400.0 | Max xenon poisoning magnitude (pcm). |
-| `xenon_ramp_s` | 60.0 | Xenon ramp-in/decay time (s). |
 | `auto_rod_control` | 0.0 | `1` enables the optional autopilot. |
 | `auto_target_power_pct` | 100.0 | Autopilot's target power. |
 | `auto_rod_gain` | 0.010 | Autopilot aggressiveness. |
@@ -70,10 +68,13 @@ python3 reference/reactor_host.py --validate --rules reactor_rules.nova
 **`effects { }` — the only four levers a fault can pull:** `flow_frac`,
 `load_frac`, `stuck_bank`, `xenon_pcm`. A fault body runs every tick for
 its `duration` — always assign an absolute value, never `x = x + n`.
+`xenon_pcm` is extra reactivity on top of the xenon-135 the core models
+itself (read that one as the input `xenon_worth_pcm`); like the others it
+snaps back to 0 once nothing sets it.
 
 **Built-in faults:** `turbine_runback` (120s, `load_frac=0.5`),
 `feedwater_failure` (45s, `flow_frac=0.75`), `rod_stuck` (35s,
-`stuck_bank` seized), `xenon_poisoning` (60s, ramped `xenon_pcm`), and the
+`stuck_bank` seized), and the
 rare full losses that SCRAM, weight 0.05 each: `turbine_trip` (120s,
 `load_frac=0`), `feedwater_total_loss` (45s, `flow_frac=0.3`).
 

@@ -184,6 +184,7 @@ def reactor_trace(steps: int = 900) -> dict:
                 "fuel_temp_c": snap["fuel_temp_c_text"],
                 "pressure_mpa": snap["pressure_mpa_text"],
                 "reactivity_pcm": snap["reactivity_pcm_text"],
+        "xenon_pcm": snap["xenon_pcm_text"],
                 "rod_a": snap["rod_a_text"],
                 "state": snap["state"],
                 "scram": snap["scram"],
@@ -221,9 +222,6 @@ FAULT_TRACES = (
     ("turbine_trip", 2400, 2500),
     ("feedwater_failure", 2400, 2600),
     ("turbine_runback", 2400, 2600),
-    # 60 s of poisoning, then 60 s of xenon_recovery, the one rule that
-    # reads dt.
-    ("xenon_poisoning", 2400, 4900),
 )
 
 
@@ -260,6 +258,14 @@ CORE_TRACES = (
     ("stiff_50000c", "0.05", "0", "1", "1", 40, (1, 50000)),
     ("range_backstop", "0.05", "100", "0", "0", 1, (100000, 99000)),
     ("start_above_range", "0.05", "100", "0", "0", 1, (1000000, 200000)),
+    # Xenon-135: building up at power over 200 s in 5 s steps, then a core
+    # that starts at full-power equilibrium iodine and xenon and is tripped
+    # (rods in), where xenon rises toward its peak.
+    ("xenon_buildup_dt5", "5", "72", "1", "1", 40, None),
+    ("xenon_after_trip", "5", "0", "1", "1", 40, (1, 300, "equilibrium")),
+    # Iodine and xenon held at their limit at very high flux.
+    ("xenon_range_backstop", "0.05", "100", "0", "0", 1,
+     (100000, 99000, "limit")),
 )
 
 
@@ -273,8 +279,15 @@ def core_trace(name, dt, rods, flow, load, steps, start) -> dict:
                 y[i] = 0
         y[7] = start[1] * phys.TW
         core._store(y)
+        if len(start) > 2 and start[2] == "equilibrium":
+            core.iodine = phys.XE_SCALE
+            core.xenon = phys.XE_SCALE
+        elif len(start) > 2 and start[2] == "limit":
+            core.iodine = phys.XE_LIMIT
+            core.xenon = phys.XE_LIMIT
     begin = {"stored": [str(v) for v in core.stored],
-             "rem": [str(v) for v in core.rem]}
+             "rem": [str(v) for v in core.rem],
+             "iodine": str(core.iodine), "xenon": str(core.xenon)}
     frames = []
     for i in range(steps):
         core.step(dt, rods, rods, flow, load, "0", "0")
@@ -282,6 +295,8 @@ def core_trace(name, dt, rods, flow, load, steps, start) -> dict:
             "i": i,
             "stored": [str(v) for v in core.stored],
             "rem": [str(v) for v in core.rem],
+            "iodine": str(core.iodine),
+            "xenon": str(core.xenon),
             "substeps": core.last_substeps,
             "range_limited": core.range_limited,
         })

@@ -148,11 +148,11 @@ class TestParser(unittest.TestCase):
                   encoding="utf-8") as fh:
             prog = parse(fh.read(), "reactor_rules.nova")
         self.assertEqual(prog.title, "CHERNOBYL-1")
-        self.assertEqual(len(prog.rules), 23)
+        self.assertEqual(len(prog.rules), 22)
+        # No xenon fault: the core models xenon-135 itself.
         self.assertEqual({f["name"] for f in prog.faults},
                          {"turbine_runback", "feedwater_failure",
-                          "turbine_trip", "feedwater_total_loss", "rod_stuck",
-                          "xenon_poisoning"})
+                          "turbine_trip", "feedwater_total_loss", "rod_stuck"})
 
     def test_syntax_errors_report_a_line(self):
         with self.assertRaises(NovaError) as ctx:
@@ -617,7 +617,8 @@ class TestPhysics(unittest.TestCase):
         self.assertLess(abs(r.fuel_temp_exact - phys.T_COLD_C), 1)
 
     def test_reaches_a_stable_operating_point(self):
-        r = phys.ReactorPhysics()
+        # Kinetics and heat transfer alone; xenon keeps moving for hours.
+        r = phys.ReactorPhysics(model_xenon=False)
         for _ in range(8000):
             r.step(0.05, 72.0, 72.0, 1.0, 1.0, 0.0, 0.0)
         flux_a, temp_a = r.flux_percent_exact, r.fuel_temp_exact
@@ -636,7 +637,7 @@ class TestPhysics(unittest.TestCase):
         """Halving the step must cut the error by ~16x -- the check that the
         integrator really is RK4 and not a dressed-up Euler."""
         def run(dt, total=4.0):
-            r = phys.ReactorPhysics()
+            r = phys.ReactorPhysics(model_xenon=False)
             for _ in range(int(total / dt)):
                 r.step(dt, 74.0, 74.0, 1.0, 1.0, 0.0, 0.0)
             return float(r.flux_percent_exact)
@@ -661,6 +662,62 @@ class TestPhysics(unittest.TestCase):
 
     # -- substeps and range limits ---------------------------------------
 
+    def test_xenon_reaches_its_equilibrium_at_full_flux(self):
+        # At 100 % flux, held, iodine and xenon settle at 1 (their
+        # equilibrium), worth the full 2700 pcm.
+        i = x = 0
+        n_w = phys.NW
+        for _ in range(int(3 * 3600 / 5)):
+            i, x, held = phys.xenon_step(i, x, n_w, n_w, 5, 1)
+            self.assertFalse(held)
+        self.assertAlmostEqual(i / phys.XE_SCALE, 1.0, places=3)
+        self.assertAlmostEqual(x / phys.XE_SCALE, 1.0, places=3)
+        self.assertAlmostEqual(phys.xenon_worth_upcm(x) / phys.PCM_U, -2700,
+                               delta=3)
+
+    def test_xenon_peaks_after_a_trip(self):
+        # From full-power equilibrium with the flux gone, iodine keeps
+        # turning into xenon that nothing burns off: xenon rises to about
+        # twice its equilibrium, then decays. Real plants peak about 9 to
+        # 11 hours after a trip; at XENON_TIME_SCALE = 60 that is 9 to 11
+        # minutes.
+        i = x = phys.XE_SCALE
+        best_x, best_t = x, 0
+        for k in range(1, 40 * 60 + 1):
+            i, x, _ = phys.xenon_step(i, x, 0, 0, 1, 1)
+            if x > best_x:
+                best_x, best_t = x, k
+        self.assertGreater(best_t, 8 * 60)
+        self.assertLess(best_t, 11 * 60)
+        self.assertGreater(best_x / phys.XE_SCALE, 1.8)
+        self.assertLess(x, best_x)
+
+    def test_xenon_timing_is_a_labelled_stand_in(self):
+        self.assertEqual(phys.XENON_TIME_SCALE, 60)
+        with open(phys.__file__, encoding="utf-8") as fh:
+            self.assertIn("XENON_TIME_SCALE (S = 60) IS A TEMPORARY STAND-IN",
+                          fh.read())
+
+    def test_xenon_builds_during_a_shift_at_power(self):
+        # Rods ramped to 72 % and left there: xenon builds and pulls the
+        # power down, so the operator has to withdraw rods to hold it.
+        r = phys.ReactorPhysics()
+        peak = 0.0
+        for k in range(int(900 / 0.05)):
+            rods = 72.0 * min(1.0, k * 0.05 / 60.0)
+            r.step("0.05", rods, rods, 1, 1, 0, 0)
+            peak = max(peak, r.flux_percent)
+        self.assertLess(r.xenon_worth_pcm, -1000)
+        self.assertLess(r.flux_percent, peak / 10)
+        self.assertFalse(r.range_limited)
+
+    def test_extra_xenon_from_the_rules_adds_to_the_core(self):
+        a = phys.ReactorPhysics()
+        b = phys.ReactorPhysics()
+        a.step("0.05", 50, 50, 1, 1, 0, 0)
+        b.step("0.05", 50, 50, 1, 1, -20, 0)
+        self.assertEqual(a.reactivity_pcm - b.reactivity_pcm, 20)
+
     def test_a_long_step_equals_that_many_short_ones(self):
         # step(5) runs as 100 substeps of 0.05 s, so it lands exactly where
         # 100 calls of step(0.05) do, digit for digit.
@@ -672,13 +729,15 @@ class TestPhysics(unittest.TestCase):
         for _ in range(4000):
             b.step("0.05", 72, 72, 1, 1, 0, 0)
         self.assertEqual((a.stored, a.rem), (b.stored, b.rem))
+        self.assertEqual((a.iodine, a.xenon), (b.iodine, b.xenon))
+        self.assertGreater(a.xenon, 0)
         self.assertFalse(a.range_limited)
 
     def test_state_at_a_5_s_step_fits_64_bits(self):
         # Genesis's stress case: at dt = 5 s the old single RK4 step blew up,
         # dn passed the GDScript wide integer on step 33 and stored C2/C4
         # wrapped at 2^63 on step 36.
-        r = phys.ReactorPhysics()
+        r = phys.ReactorPhysics(model_xenon=False)
         for _ in range(60):
             r.step("5", 72, 72, 1, 1, 0, 0)
             self.assertLess(max(abs(v) for v in r.stored + r.rem), 2 ** 63)
@@ -1045,20 +1104,18 @@ class TestReactorHost(unittest.TestCase):
             self.assertLess(faults[full]["weight"] * 10,
                             faults[partial]["weight"])
 
-    def test_xenon_recovery_runs_without_a_rule_error(self):
-        # xenon_recovery reads dt. The host used to pass dt as a Fraction,
-        # which NovaLang has no type for, so the rule failed every tick once
-        # a xenon fault cleared and the worth never came back.
+    def test_a_rule_that_reads_dt_runs_without_an_error(self):
+        # The host used to pass dt to NovaLang as a Fraction, which it has no
+        # type for, so any rule reading dt failed every tick. auto_regulate
+        # reads dt; switch the autopilot on and run a minute.
         sim = host.ReactorHost(seed=1)
-        sim.advance(10, 50.0, 50.0, False, False)
-        sim.vm.inject_fault("xenon_poisoning")
+        sim.vm.set_global("auto_rod_control", 1.0)
         events = []
-        for _ in range(int(125.0 / float(phys.PHYSICS_DT))):
+        for _ in range(1200):
             snap = sim.advance(1, 50.0, 50.0, False, False)
             events.extend(snap["events"])
         self.assertEqual(sim.error, "")
         self.assertFalse([e for e in events if "CONTROL LOGIC FAULT" in e])
-        self.assertEqual(sim.vm.get_global("xenon_pcm"), 0.0)
 
     def test_the_range_backstop_is_reported_once(self):
         sim = host.ReactorHost(seed=1)

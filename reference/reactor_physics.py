@@ -159,6 +159,86 @@ T_LIMIT_W = 100000 * TW
 
 BACKEND = "exact"
 
+# ---------------------------------------------------------------------------
+# Xenon-135
+#
+# Iodine-135 (from fission) decays to xenon-135, which also comes straight
+# from fission, decays on its own, and is burned off by neutrons. Xenon
+# absorbs neutrons, so it is negative reactivity. Both are tracked as
+# fractions of their equilibrium value at 100 % flux (i = 1, x = 1 there),
+# in units of 1e-12 (XE_SCALE), and stepped once per 0.05 s substep, after
+# the kinetics, with an exact integer Heun (second-order) step that uses the
+# flux at the start and the end of the substep:
+#     di/dt = S * lambda_I * (n - i)
+#     dx/dt = S * [(lambda_X + s_phi0) * (f_X * n + f_I * i)
+#                  - (lambda_X + s_phi0 * n) * x]
+#     worth = -XE_WORTH_PCM * x
+# n is the flux fraction (flux % / 100). Iodine's half-life is 6.57 h and
+# xenon's 9.14 h; s_phi0 = 7.95e-5 /s is xenon's burn-off rate at 100 %
+# flux; 95.3 % of the xenon comes through iodine and 4.7 % straight from
+# fission; full-power equilibrium xenon is worth 2700 pcm.
+#
+# XENON_TIME_SCALE (S = 60) IS A TEMPORARY STAND-IN, NOT REAL TIMING. Real
+# xenon takes about 9 hours to build to half strength, far longer than a
+# 15-minute shift. At 60 times real speed it builds over a shift, and
+# after a trip it peaks about 9 minutes later instead of 9 hours. Only the
+# time axis is scaled: the amounts (equilibrium and peak worth) are the
+# real ones. Setting XENON_TIME_SCALE = 1 gives the real timing.
+# ---------------------------------------------------------------------------
+XENON_TIME_SCALE = 60
+XE_SCALE = 1000000000000                   # 1e-12
+XE_RATE_DEN = 1000000000                   # rates below are in 1e-9 /s
+XE_LAMBDA_I = 29300                        # ln 2 / 6.57 h
+XE_LAMBDA_X = 21100                        # ln 2 / 9.14 h
+XE_BURN = 79500                            # s_phi0, burn-off at 100 % flux
+XE_F_I = 953                               # per mille through iodine
+XE_F_X = 47                                # per mille straight from fission
+XE_WORTH_UPCM = 2700 * 1000000             # equilibrium worth at 100 %
+XE_LIMIT = 1000000 * XE_SCALE              # i, x <= 1e6 (stored in int64)
+
+_XE_A_I = XENON_TIME_SCALE * XE_LAMBDA_I
+_XE_A_X = XENON_TIME_SCALE * XE_LAMBDA_X
+_XE_A_B = XENON_TIME_SCALE * XE_BURN
+_XE_A_XB = XENON_TIME_SCALE * (XE_LAMBDA_X + XE_BURN)
+
+
+def _xe_derivs(i, x, n12):
+    """(di/dt, dx/dt) in XE_SCALE units per second. n12 is n at 1e-12."""
+    di = mul_div(_XE_A_I, n12 - i, XE_RATE_DEN)
+    burn = mul_div(n12, x, XE_SCALE)
+    dx = (mul_div(_XE_A_XB, XE_F_X * n12 + XE_F_I * i, 1000 * XE_RATE_DEN)
+          - mul_div(_XE_A_X, x, XE_RATE_DEN)
+          - mul_div(_XE_A_B, burn, XE_RATE_DEN))
+    return di, dx
+
+
+def _xe_clip(v):
+    """Floor at 0 and hold at XE_LIMIT. Returns (value, held)."""
+    if v < 0:
+        return 0, False
+    if v > XE_LIMIT:
+        return XE_LIMIT, True
+    return v, False
+
+
+def xenon_step(i, x, n0_w, n1_w, h_num, h_den):
+    """Advance iodine and xenon by h_num/h_den seconds with a Heun step,
+    flux n0 at the start and n1 at the end. Returns (i, x, held)."""
+    ratio = NW // XE_SCALE
+    n0 = xm.round_half_up(max(n0_w, 0), ratio)
+    n1 = xm.round_half_up(max(n1_w, 0), ratio)
+    di1, dx1 = _xe_derivs(i, x, n0)
+    ip, _ = _xe_clip(i + mul_div(di1, h_num, h_den))
+    xp, _ = _xe_clip(x + mul_div(dx1, h_num, h_den))
+    di2, dx2 = _xe_derivs(ip, xp, n1)
+    i_new, held_i = _xe_clip(i + mul_div(di1 + di2, h_num, 2 * h_den))
+    x_new, held_x = _xe_clip(x + mul_div(dx1 + dx2, h_num, 2 * h_den))
+    return i_new, x_new, held_i or held_x
+
+
+def xenon_worth_upcm(x) -> int:
+    return -mul_div(XE_WORTH_UPCM, x, XE_SCALE)
+
 
 def lambda_div(generation_time) -> int:
     """1e11 * Lambda: the divisor that turns (rho - beta) in micro-pcm times
@@ -488,7 +568,10 @@ class ReactorPhysics:
     """Integrates the core. Owns no policy -- rods are handed to it as
     positions, faults as flow/load/xenon multipliers."""
 
-    def __init__(self, generation_time=LAMBDA_STAR):
+    def __init__(self, generation_time=LAMBDA_STAR, model_xenon=True):
+        # model_xenon=False freezes iodine and xenon at zero, for tests of the
+        # kinetics and heat transfer alone. The game always models xenon.
+        self.model_xenon = model_xenon
         # The game always runs LAMBDA_STAR. Tests build a second core at
         # LAMBDA_STAR_REAL to measure how far the stand-in is off.
         self.lam_div = lambda_div(generation_time)
@@ -507,6 +590,9 @@ class ReactorPhysics:
         self.stored = [0] * 10
         self.rem = [0] * 10
         self._store(y)
+        # A clean core: no iodine or xenon yet.
+        self.iodine = 0
+        self.xenon = 0
         self.reactivity_pcm = Fraction(0)
         self.last_step_bits = 0
         self.last_substeps = 0
@@ -532,12 +618,26 @@ class ReactorPhysics:
                          abs(rem).bit_length())
         self.last_step_bits = widest
 
-    def load_state(self, stored, rem):
+    def load_state(self, stored, rem, iodine=None, xenon=None):
         """Replace the integrator state (stored values and remainders, ten
-        of each). For tests and conformance traces that start the core
-        somewhere a normal run cannot reach quickly."""
+        of each, and optionally iodine and xenon at XE_SCALE). For tests and
+        conformance traces that start the core somewhere a normal run cannot
+        reach quickly."""
         self.stored = [int(v) for v in stored]
         self.rem = [int(v) for v in rem]
+        if iodine is not None:
+            self.iodine = int(iodine)
+        if xenon is not None:
+            self.xenon = int(xenon)
+
+    @property
+    def xenon_worth_pcm_exact(self) -> Fraction:
+        """The core's own xenon-135 reactivity, in pcm (zero or negative)."""
+        return Fraction(xenon_worth_upcm(self.xenon), PCM_U)
+
+    @property
+    def xenon_worth_pcm(self) -> float:
+        return self._boundary_float(self.xenon_worth_pcm_exact)
 
     def _n_w(self) -> int:
         return self.stored[0] * (NW // NS) + self.rem[0]
@@ -606,7 +706,9 @@ class ReactorPhysics:
             "rod_b": as_micro(rod_b),
             "flow": as_micro(flow_frac),
             "load": as_micro(load_frac),
-            "xenon": as_upcm(xenon_pcm),
+            # xenon_pcm is extra reactivity from the rules (zero unless a
+            # mod sets it); the core's own xenon-135 is added per substep.
+            "xenon": 0,
             "decay": as_micro(decay_heat_pct),
             "lam": self.lam_div,
         }
@@ -621,12 +723,22 @@ class ReactorPhysics:
         if not _in_range(y):
             y, _ = _hold_at_limits(y)
             self.range_limited = True
+        extra_upcm = as_upcm(xenon_pcm)
+        i_xe, x_xe = self.iodine, self.xenon
         substeps = 0
         for _ in range(count):
+            p["xenon"] = extra_upcm + xenon_worth_upcm(x_xe)
+            n0 = y[0]
             y, held, n = _integrate(y, h_num, h_den, p, MAX_SPLIT_FACTOR)
             substeps += n
             if held:
                 self.range_limited = True
+            if self.model_xenon:
+                i_xe, x_xe, held = xenon_step(i_xe, x_xe, n0, y[0], h_num, h_den)
+                if held:
+                    self.range_limited = True
+        self.iodine, self.xenon = i_xe, x_xe
+        p["xenon"] = extra_upcm + xenon_worth_upcm(x_xe)
         self.last_substeps = substeps
         self._store(y)
         self.reactivity_pcm = Fraction(total_reactivity_upcm(
