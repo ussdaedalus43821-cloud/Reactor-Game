@@ -60,8 +60,12 @@ BETA_TOTAL = sum(BETA_I, Fraction(0))
 # power and 256 after a SCRAM, far too slow for the GDScript core. 0.001 s
 # is 50 times the real value, costs nothing at power and 4 substeps when
 # shut down, and puts post-SCRAM power within a few percent of the real
-# value (test_post_scram_power_tracks_the_real_generation_time measures the
-# gap). The old stand-in, 0.01 s, was 30 % off there.
+# value after a trip from steady operation
+# (test_post_scram_power_tracks_the_real_generation_time measures the gap).
+# The old stand-in, 0.01 s, was 30 % off there. It is NOT close during a
+# fast rod pull: the prompt pulse lands at a different time, and power
+# after the trip can be tens of percent off (see "Known limitation: fast
+# rod pulls" in docs/ARCHITECTURE.md).
 #
 # PLAN: move to LAMBDA_STAR_REAL when the physics core moves into the C++
 # GDExtension plugin, where the extra substeps are affordable.

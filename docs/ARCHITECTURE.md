@@ -229,10 +229,25 @@ too stiff for explicit RK4 at a 0.05 s step: stability needs
 power and 256 with the rods in, much too slow for the GDScript core. 0.001 s
 (50 times the real value) costs nothing at power and 4 to 8 substeps while
 the rods are in. `test_post_scram_power_tracks_the_real_generation_time`
-measures what that costs in realism: power 1, 5, 10 and 30 s after a trip
+measures what that costs in realism for a trip from steady operation (a
+60 s ramp to 72 %, held to 120 s): power 1, 5, 10 and 30 s after the trip
 stays within 3 % of a core run at the real value (0.4 to 2.4 % measured,
 under 0.5 % once the plant has settled). The earlier stand-in, 0.01 s, was
-more than 10 % off there.
+more than 10 % off there. Genesis found trips from hot held power (914 and
+1661 °C) within 0.33 %.
+
+**Known limitation: fast rod pulls.** The 3 % figure is for trips from
+steady operation only. During a fast rod pull the stand-in's longer
+generation time slows the prompt power rise and shifts the prompt pulse
+against the Doppler feedback, so the two cores reach the trip at different
+points on the pulse. Genesis measured power at the trip 86 % low to 618 %
+high, and 30 s later up to 55 % off, for pulls of 0.25 to 4 s toward 100 %.
+A small pull (72 % to 74 %, nearly one beta) was 8.5 % low one second
+later. Pulls toward 100 % lasting 1 s or longer were within about 6 % from
+one second after the trip on. The stand-in also makes accident transients faster than under
+0.01 s: a rapid withdrawal from start-up trips and melts down sooner, and
+the stuck-rod test now ends in a meltdown. Revisit all of this with the
+real value in the C++ core.
 
 **Plan:** move to the real 0.00002 s when the physics core moves into the
 C++ GDExtension plugin, where the extra substeps are affordable.
