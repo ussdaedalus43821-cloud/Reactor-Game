@@ -719,6 +719,19 @@ class TestPhysics(unittest.TestCase):
             r.step("0.05", rods, rods, 1, 1, 0, 0)
             self.assertEqual(r.last_substeps, 1)
 
+    def test_a_state_loaded_above_the_limits_is_held_first(self):
+        # Genesis's case: a test that starts the core outside the limits.
+        # The state is held at the limits before any arithmetic touches it.
+        r = phys.ReactorPhysics()
+        y = r._working()
+        y[0] = 10 * phys.N_LIMIT_W
+        y[7] = 2 * phys.T_LIMIT_W
+        r._store(y)
+        r.step("0.05", 100, 100, 0, 0, 0, 0)
+        self.assertTrue(r.range_limited)
+        self.assertLess(max(abs(v) for v in r.stored + r.rem), 2 ** 63)
+        self.assertLessEqual(r.fuel_temp_exact * phys.TW, phys.T_LIMIT_W)
+
     def test_the_range_backstop_holds_and_reports(self):
         # Pushed past the limits on purpose (1e5 n, 99000 C, no cooling):
         # values are held at the limit, nothing overflows, and the flag is
@@ -958,6 +971,21 @@ class TestReactorHost(unittest.TestCase):
                               ("feedwater_total_loss", "feedwater_failure")):
             self.assertLess(faults[full]["weight"] * 10,
                             faults[partial]["weight"])
+
+    def test_xenon_recovery_runs_without_a_rule_error(self):
+        # xenon_recovery reads dt. The host used to pass dt as a Fraction,
+        # which NovaLang has no type for, so the rule failed every tick once
+        # a xenon fault cleared and the worth never came back.
+        sim = host.ReactorHost(seed=1)
+        sim.advance(10, 50.0, 50.0, False, False)
+        sim.vm.inject_fault("xenon_poisoning")
+        events = []
+        for _ in range(int(125.0 / float(phys.PHYSICS_DT))):
+            snap = sim.advance(1, 50.0, 50.0, False, False)
+            events.extend(snap["events"])
+        self.assertEqual(sim.error, "")
+        self.assertFalse([e for e in events if "CONTROL LOGIC FAULT" in e])
+        self.assertEqual(sim.vm.get_global("xenon_pcm"), 0.0)
 
     def test_the_range_backstop_is_reported_once(self):
         sim = host.ReactorHost(seed=1)

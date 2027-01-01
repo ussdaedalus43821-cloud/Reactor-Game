@@ -276,7 +276,10 @@ class ReactorHost:
             "victory": self.victory,
             "meltdown": self.meltdown,
         }
-        if not self.vm.tick(dt, inputs, faults_enabled):
+        # dt goes to NovaLang as the same bounded float Godot passes (0.05).
+        # Passed as a Fraction, it was a value NovaLang has no type for, and
+        # every rule that reads dt (xenon_recovery, auto_regulate) failed.
+        if not self.vm.tick(self._bound(dt), inputs, faults_enabled):
             self.error = self.vm.error
             self.pending_events.append("CONTROL LOGIC FAULT -- " + self.vm.error)
             return

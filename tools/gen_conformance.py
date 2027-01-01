@@ -221,6 +221,9 @@ FAULT_TRACES = (
     ("turbine_trip", 2400, 2500),
     ("feedwater_failure", 2400, 2600),
     ("turbine_runback", 2400, 2600),
+    # 60 s of poisoning, then 60 s of xenon_recovery, the one rule that
+    # reads dt.
+    ("xenon_poisoning", 2400, 4900),
 )
 
 
@@ -256,6 +259,7 @@ CORE_TRACES = (
     ("dt5_rods_out_no_cooling", "5", "100", "0", "0", 40, None),
     ("stiff_50000c", "0.05", "0", "1", "1", 40, (1, 50000)),
     ("range_backstop", "0.05", "100", "0", "0", 1, (100000, 99000)),
+    ("start_above_range", "0.05", "100", "0", "0", 1, (1000000, 200000)),
 )
 
 

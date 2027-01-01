@@ -554,6 +554,11 @@ class ReactorPhysics:
         count = substep_count(dt_num, dt_den)
         h_num, h_den = reduce_ratio(dt_num, dt_den * count)
         y = self._working()
+        # A state already outside the limits (only load_state can make one)
+        # is held at them before any arithmetic, so nothing overflows.
+        if not _in_range(y):
+            y, _ = _hold_at_limits(y)
+            self.range_limited = True
         substeps = 0
         for _ in range(count):
             y, held, n = _integrate(y, h_num, h_den, p, 0)

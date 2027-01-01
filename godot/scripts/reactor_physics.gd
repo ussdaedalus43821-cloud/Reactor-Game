@@ -508,6 +508,11 @@ func step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay_pct) -> Dicti
 	var y := _working()
 	_held_in_step = false
 	_substeps_in_step = 0
+	# A state already outside the limits (only load_state can make one) is
+	# held at them before any arithmetic, so nothing overflows.
+	if not _in_range(y):
+		_hold_at_limits(y)
+		_held_in_step = true
 	for _i in range(count):
 		y = _integrate(y, h[0], h[1], 0)
 	last_substeps = _substeps_in_step
