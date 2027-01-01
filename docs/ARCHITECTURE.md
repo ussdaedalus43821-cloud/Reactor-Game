@@ -213,9 +213,11 @@ reactivity is, and how hard high power is driving the Doppler feedback. If
 the substep is too long for explicit RK4, it is cut into exactly as many
 equal parts as the test asks for (at most 16 at a time), and each part is
 tested again, until a 0.05 s step has been cut at most 4096 ways. Cutting
-to the exact count, not the next power of two, takes a trip from 1661 °C
-fuel from about 7.5 substeps per step to about 5. At power nothing is
-split; with the rods in, a step runs as 4 to 6 substeps.
+to the exact count, not the next power of two, cuts a hot trip's
+substeps by about a third. At power nothing is split. After a trip in
+normal play a step runs as 4 to 6 substeps; in accidents it takes more
+(Genesis measured up to 8 for a plant tripped from 1661 °C fuel, up to 10
+from 2594 °C, and up to 11 after a fast rod pull).
 Every RK4 stage is also checked against range limits (n at most 1e5, each
 precursor at most 5e6, temperature within 1e5 °C). Inside those, no value
 can overflow GDScript's 36-digit wide integers or its 64-bit stored state.
@@ -232,7 +234,7 @@ too stiff for explicit RK4 at a 0.05 s step: stability needs
 `|dt·λ| < 2.785`, so the step splitter would run 16 substeps per step at
 power and 256 with the rods in, much too slow for the GDScript core. 0.001 s
 (50 times the real value) costs nothing at power and 4 to 6 substeps while
-the rods are in. `test_post_scram_power_tracks_the_real_generation_time`
+the rods are in during normal play (more in accidents, see above). `test_post_scram_power_tracks_the_real_generation_time`
 measures what that costs in realism for a trip from steady operation (a
 60 s ramp to 72 %, held to 120 s): power 1, 5, 10 and 30 s after the trip
 stays within 3 % of a core run at the real value (0.4 to 2.4 % measured,
