@@ -1,0 +1,67 @@
+# Wakes Genesis when something happens in this repo.
+# It sends a small pointer (repo, event, number, head SHA, link, one summary line)
+# to Genesis's address, with her key in the Authorization header.
+# Both values are GitHub Actions secrets that Sean adds himself:
+#   GENESIS_WEBHOOK_URL     Genesis's address
+#   GENESIS_WEBHOOK_SECRET  Genesis's key
+# Nothing secret is written in this file. If either secret is missing, the job does nothing.
+name: Wake Genesis
+
+on:
+  issues:
+    types: [opened, edited, reopened, closed]
+  issue_comment:
+    types: [created, edited]
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, closed]
+  push:
+
+permissions: {}
+
+jobs:
+  wake:
+    # Only activity from Sean's own account (Claude and Genesis both post as it),
+    # so strangers' comments on a public repo never send anything.
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send pointer to Genesis
+        env:
+          GENESIS_URL: ${{ secrets.GENESIS_WEBHOOK_URL }}
+          GENESIS_KEY: ${{ secrets.GENESIS_WEBHOOK_SECRET }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event.pull_request != null || github.event.issue.pull_request != null }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+          LINK: ${{ github.event.comment.html_url || github.event.pull_request.html_url || github.event.issue.html_url || github.event.compare }}
+          TITLE: ${{ github.event.issue.title || github.event.pull_request.title }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          if [ -z "$GENESIS_URL" ] || [ -z "$GENESIS_KEY" ]; then
+            echo "GENESIS_WEBHOOK_URL or GENESIS_WEBHOOK_SECRET is not set, so nothing was sent."
+            exit 0
+          fi
+          if [ "$EVENT" = "push" ]; then
+            SUMMARY="Push to $REF: $(printf '%s' "$COMMIT_MSG" | head -n 1)"
+          else
+            SUMMARY="$EVENT $ACTION: $TITLE"
+          fi
+          jq -n \
+            --arg repo "$REPO" --arg event "$EVENT" --arg action "$ACTION" \
+            --arg number "$NUMBER" --arg is_pr "$IS_PR" --arg head_sha "$HEAD_SHA" \
+            --arg ref "$REF" --arg url "$LINK" --arg summary "$SUMMARY" \
+            '{repo: $repo, event: $event, action: $action,
+              number: (if $number == "" then null else ($number | tonumber) end),
+              is_pr: ($is_pr == "true"),
+              head_sha: (if $head_sha == "" then null else $head_sha end),
+              ref: $ref, url: $url, summary: ($summary | .[0:200])}' > payload.json
+          cat payload.json
+          curl --silent --show-error --fail-with-body --max-time 20 \
+            -X POST "$GENESIS_URL" \
+            -H "Authorization: Bearer $GENESIS_KEY" \
+            -H "Content-Type: application/json" \
+            --data @payload.json
