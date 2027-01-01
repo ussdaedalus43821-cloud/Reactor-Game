@@ -692,6 +692,41 @@ class TestPhysics(unittest.TestCase):
         self.assertGreater(best_x / phys.XE_SCALE, 1.8)
         self.assertLess(x, best_x)
 
+    def test_xenon_stays_accurate_at_very_high_flux(self):
+        # At 10,000 times rated flux one Heun step would overshoot (and go
+        # unstable past about 8,000 times); the step is split so that
+        # h * rate <= 1/10. A fine reference gives x = 0.14623 after 0.05 s
+        # from equilibrium.
+        n_w = 10000 * phys.NW
+        self.assertGreater(phys.xenon_split_count(
+            n_w // 10 ** 6, n_w // 10 ** 6, 1, 20), 1)
+        self.assertEqual(phys.xenon_split_count(
+            phys.NW // 10 ** 6, phys.NW // 10 ** 6, 1, 20), 1)
+        i, x, held = phys.xenon_step(phys.XE_SCALE, phys.XE_SCALE, n_w, n_w, 1, 20)
+        self.assertFalse(held)
+        self.assertAlmostEqual(x / phys.XE_SCALE, 0.14623, delta=0.002)
+
+    def test_check_shifts_excuses_only_a_trip_caused_by_a_full_loss(self):
+        import importlib.util
+        path = os.path.join(os.path.dirname(host.__file__), "..", "tools",
+                            "check_shifts.py")
+        spec = importlib.util.spec_from_file_location("check_shifts", path)
+        cs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cs)
+        base = {"errors": [], "meltdown": False}
+        trip = ("AUTO SCRAM -- TURBINE TRIP", ["TURBINE TRIP"])
+        self.assertTrue(cs.excused(dict(base, trips=[trip])))
+        # The full loss came after an unrelated SCRAM: not excused.
+        self.assertFalse(cs.excused(dict(base, trips=[
+            ("MANUAL SCRAM", []), trip])))
+        # A control-logic fault or a meltdown is never excused.
+        self.assertFalse(cs.excused(dict(base, trips=[trip],
+                                         errors=["CONTROL LOGIC FAULT -- x"])))
+        self.assertFalse(cs.excused(dict(base, trips=[trip], meltdown=True)))
+        # A trip whose fault had not struck yet is not excused either.
+        self.assertFalse(cs.excused(dict(base, trips=[
+            ("AUTO SCRAM -- TURBINE TRIP", [])])))
+
     def test_xenon_timing_is_a_labelled_stand_in(self):
         self.assertEqual(phys.XENON_TIME_SCALE, 60)
         with open(phys.__file__, encoding="utf-8") as fh:

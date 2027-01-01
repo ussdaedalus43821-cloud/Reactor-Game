@@ -64,8 +64,9 @@ const STIFF_RATE_BASE := 4
 const XENON_TIME_SCALE := 60
 const XE_SCALE := 1000000000000
 const XE_RATE_DEN := 1000000000
-const XE_LAMBDA_I := 29300
-const XE_LAMBDA_X := 21100
+const XE_LAMBDA_I := 29306
+const XE_LAMBDA_X := 21066
+const XE_MAX_SPLIT := 4096
 const XE_BURN := 79500
 const XE_F_I := 953
 const XE_F_X := 47
@@ -295,6 +296,31 @@ static func _xe_n12(n_w: Array) -> Array:
 func _xenon_step(n0_w: Array, n1_w: Array, h_num: int, h_den: int) -> void:
 	var n0 := _xe_n12(n0_w)
 	var n1 := _xe_n12(n1_w)
+	var k := xenon_split_count(n0, n1, h_num, h_den)
+	var dn := ExactMath.w_sub(n1, n0)
+	for j in range(k):
+		var na := ExactMath.w_add(n0, ExactMath.w_mul_div(dn, j, k))
+		var nb := ExactMath.w_add(n0, ExactMath.w_mul_div(dn, j + 1, k))
+		_xenon_heun(na, nb, h_num, h_den * k)
+
+
+## Equal Heun steps that keep h * (fastest rate) <= 1/10; 1 in normal play.
+## Mirrors xenon_split_count in the reference.
+static func xenon_split_count(n0: Array, n1: Array, h_num: int, h_den: int) -> int:
+	var n_max: Array = n1 if ExactMath.w_cmp_signed(n1, n0) > 0 else n0
+	var num := ExactMath.w_add(
+			ExactMath.w_mul_int(ExactMath.w_from_int((_XE_A_I + _XE_A_X) * 10 * h_num), XE_SCALE),
+			ExactMath.w_mul_int(n_max, _XE_A_B * 10 * h_num))
+	var den := ExactMath.w_mul_int(ExactMath.w_from_int(h_den * XE_RATE_DEN), XE_SCALE)
+	var q: Array = ExactMath.w_divmod(ExactMath.w_sub(ExactMath.w_add(num, den), ExactMath.w_from_int(1)), den)
+	var cap := ExactMath.w_from_int(XE_MAX_SPLIT)
+	var k_w: Array = q[0]
+	if ExactMath.w_cmp_signed(k_w, cap) > 0:
+		return XE_MAX_SPLIT
+	return maxi(1, ExactMath.w_to_int(k_w))
+
+
+func _xenon_heun(n0: Array, n1: Array, h_num: int, h_den: int) -> void:
 	var i0 := ExactMath.w_from_int(iodine)
 	var x0 := ExactMath.w_from_int(xenon)
 	var k1 := _xe_derivs(i0, x0, n0)

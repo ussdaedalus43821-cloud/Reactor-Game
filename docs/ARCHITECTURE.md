@@ -274,7 +274,13 @@ decays with a 9.14 h half-life, and is burned off by neutrons (7.95e-5 /s at
 100 % flux). Iodine and xenon are kept as fractions of their 100 % flux
 equilibrium, at 1e-12, and stepped once per 0.05 s substep after the
 kinetics, with an exact integer Heun step that uses the flux at both ends
-of the substep. Full-power equilibrium xenon is worth 2700 pcm, and after a
+of the substep. Above about 400 times rated flux, where one Heun step
+would lose accuracy (and past about 8,000 times go unstable), the xenon
+step is split into equal pieces so that each keeps `h · rate <= 1/10`,
+with the flux linear in between; in normal play it is never split.
+Iodine is held at most 1e6 times equilibrium and xenon at 100 times
+(270,000 pcm), which keeps the kinetics product `n · (rho − beta)` inside
+GDScript's wide integers at the n limit. Full-power equilibrium xenon is worth 2700 pcm, and after a
 trip from equilibrium it climbs to about twice that before it decays.
 `core_traces` pin the build-up, the rise after a trip and the range
 backstop in both languages, integer for integer.

@@ -188,8 +188,8 @@ BACKEND = "exact"
 XENON_TIME_SCALE = 60
 XE_SCALE = 1000000000000                   # 1e-12
 XE_RATE_DEN = 1000000000                   # rates below are in 1e-9 /s
-XE_LAMBDA_I = 29300                        # ln 2 / 6.57 h
-XE_LAMBDA_X = 21100                        # ln 2 / 9.14 h
+XE_LAMBDA_I = 29306                        # ln 2 / 6.57 h
+XE_LAMBDA_X = 21066                        # ln 2 / 9.14 h
 XE_BURN = 79500                            # s_phi0, burn-off at 100 % flux
 XE_F_I = 953                               # per mille through iodine
 XE_F_X = 47                                # per mille straight from fission
@@ -226,12 +226,40 @@ def _xe_clip(v, limit):
     return v, False
 
 
+XE_MAX_SPLIT = 4096
+
+
+def xenon_split_count(n0, n1, h_num, h_den) -> int:
+    """How many equal Heun steps keep h * (fastest rate) <= 1/10. The
+    fastest rate is lambda_I + lambda_X + s_phi0 * n (time-scaled). It is 1
+    in normal play and only rises above about 400 times rated flux, where a
+    single Heun step would lose accuracy and, past about 8,000 times, go
+    unstable."""
+    n_max = max(n0, n1)
+    num = 10 * h_num * ((_XE_A_I + _XE_A_X) * XE_SCALE + _XE_A_B * n_max)
+    den = h_den * XE_RATE_DEN * XE_SCALE
+    k = (num + den - 1) // den
+    return max(1, min(k, XE_MAX_SPLIT))
+
+
 def xenon_step(i, x, n0_w, n1_w, h_num, h_den):
-    """Advance iodine and xenon by h_num/h_den seconds with a Heun step,
-    flux n0 at the start and n1 at the end. Returns (i, x, held)."""
+    """Advance iodine and xenon by h_num/h_den seconds with Heun steps,
+    flux n0 at the start and n1 at the end (and linear in between when the
+    step is split). Returns (i, x, held)."""
     ratio = NW // XE_SCALE
     n0 = xm.round_half_up(max(n0_w, 0), ratio)
     n1 = xm.round_half_up(max(n1_w, 0), ratio)
+    k = xenon_split_count(n0, n1, h_num, h_den)
+    held = False
+    for j in range(k):
+        na = n0 + mul_div(n1 - n0, j, k)
+        nb = n0 + mul_div(n1 - n0, j + 1, k)
+        i, x, h = _xenon_heun(i, x, na, nb, h_num, h_den * k)
+        held = held or h
+    return i, x, held
+
+
+def _xenon_heun(i, x, n0, n1, h_num, h_den):
     di1, dx1 = _xe_derivs(i, x, n0)
     ip, _ = _xe_clip(i + mul_div(di1, h_num, h_den), XE_I_LIMIT)
     xp, _ = _xe_clip(x + mul_div(dx1, h_num, h_den), XE_X_LIMIT)
