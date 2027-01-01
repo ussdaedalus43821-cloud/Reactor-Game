@@ -309,9 +309,11 @@ def check_conformance() -> None:
     committed = json.loads(path.read_text(encoding="utf-8"))
     rebuilt = gen_conformance.build_doc()
     if committed == rebuilt:
-        notes.append("conformance: %d cases + %d reactor frames, up to date"
+        notes.append("conformance: %d cases + %d reactor frames + %d fault "
+                     "traces, up to date"
                      % (len(rebuilt["cases"]),
-                        len(rebuilt["reactor_trace"]["frames"])))
+                        len(rebuilt["reactor_trace"]["frames"]),
+                        len(rebuilt.get("fault_traces", []))))
         return
 
     problems.append("conformance.json is stale -- the reference no longer "

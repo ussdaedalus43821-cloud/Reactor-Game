@@ -38,7 +38,12 @@ params {
     trip_fuel_temp_c      = 800.0     # fuel temperature high trip
     trip_pressure_mpa     = 18.5      # primary overpressure trip
     trip_lowflow_frac     = 0.5       # loss-of-flow trip, above trip_lowflow_power_pct
-    trip_lowflow_power_pct = 50.0
+    trip_lowflow_power_pct = 10.0     # arming level (like a real plant's P-7
+                                       # permissive): below 10% a flow loss is
+                                       # no danger, above it the trip is armed
+    trip_turbine_load_frac = 0.1      # turbine-trip reactor trip: the turbine
+                                       # is taking less than this of its load
+    trip_turbine_power_pct = 10.0     # armed above this power, same as low flow
 
     # ---- alarm thresholds (advisory tier) ----
     warn_flux_pct         = 115.0
@@ -103,14 +108,24 @@ signals {
     # ---- protection channel votes ----
     # A real trip system never scrams off one instrument -- a single stuck
     # or noisy sensor should not be able to drop the plant. Each channel
-    # below is independent (flux, fuel temp, primary pressure, coolant
-    # flow); flux_trip's held() debounce still filters a brief prompt-
-    # kinetics spike, same as before. See protection_trip.
+    # below is independent (flux, fuel temp, primary pressure); flux_trip's
+    # held() debounce still filters a brief prompt-kinetics spike, same as
+    # before. See protection_trip.
     flux_trip     = held(flux_pct > trip_flux_pct, trip_flux_sustain_s)
     fuel_trip     = fuel_temp_c > trip_fuel_temp_c
     pressure_trip = pressure_mpa > trip_pressure_mpa
+    trip_votes    = flux_trip + fuel_trip + pressure_trip
+
+    # ---- direct plant trips ----
+    # Losing coolant flow or the turbine takes away the core's heat sink.
+    # Nothing in the core has gone wrong yet, so waiting for a second core
+    # channel to agree means waiting for the damage: by the time fuel temp
+    # or pressure climbs, negative feedback has already pulled flux down
+    # and the trip never comes. Real plants trip the reactor straight off
+    # these signals, so these do not vote. They are read on the same tick
+    # the fault starts, while flux is still at power. See plant_trip.
     lowflow_trip  = flow_frac < trip_lowflow_frac and flux_pct > trip_lowflow_power_pct
-    trip_votes    = flux_trip + fuel_trip + pressure_trip + lowflow_trip
+    turbine_trip  = load_frac < trip_turbine_load_frac and flux_pct > trip_turbine_power_pct
 }
 
 # ==========================================================================
@@ -122,17 +137,25 @@ rule operator_scram priority 300 edge {
     then  scram("MANUAL SCRAM INITIATED")
 }
 
-# 2-out-of-4 coincidence: no single channel may scram the plant alone, so a
-# lone stuck sensor (or one brief real excursion) cannot trip it -- two
-# independent channels have to agree first. Real plants vote trips the same
-# way for exactly this reason.
+# Loss of coolant flow or a turbine trip scrams the plant on its own, with
+# no second channel needed. See the direct plant trips in signals.
+rule plant_trip priority 295 {
+    when  running and not scram and (lowflow_trip or turbine_trip)
+    then  let reasons = []
+          if lowflow_trip  { reasons = append(reasons, "LOSS OF COOLANT FLOW") }
+          if turbine_trip  { reasons = append(reasons, "TURBINE TRIP") }
+          scram("AUTO SCRAM -- " + join(reasons, " + "))
+}
+
+# 2-out-of-3 coincidence: no single core channel may scram the plant alone,
+# so a lone stuck sensor (or one brief real excursion) cannot trip it -- two
+# independent channels have to agree first.
 rule protection_trip priority 290 {
     when  running and not scram and trip_votes >= 2
     then  let reasons = []
           if flux_trip     { reasons = append(reasons, "NEUTRON FLUX HIGH") }
           if fuel_trip     { reasons = append(reasons, "FUEL TEMPERATURE HIGH") }
           if pressure_trip { reasons = append(reasons, "PRIMARY OVERPRESSURE") }
-          if lowflow_trip  { reasons = append(reasons, "LOSS OF COOLANT FLOW") }
           scram("AUTO SCRAM -- 2-CHANNEL COINCIDENCE: " + join(reasons, " + "))
 }
 

@@ -7,7 +7,8 @@ implementation and writes godot/scripts/nova/conformance.json: for each
 case, the exact lines print() emitted and the exact error text (if any).
 It also records a deterministic reactor trace -- reactor_rules.nova driven
 through a scripted rod program with the fault injector disabled -- so the
-whole stack, not just the language, is pinned.
+whole stack, not just the language, is pinned -- and one trace per forced
+fault at full power, for the trips only a fault can reach.
 
 parity_check.gd replays that file inside Godot and diffs. That is how a
 GDScript interpreter nobody can run from CI still gets verified: the
@@ -192,6 +193,54 @@ def reactor_trace(steps: int = 900) -> dict:
             "rod_program": program, "frames": frames}
 
 
+def _frame(i, snap):
+    return {
+        "i": i,
+        "t": snap["t_text"],
+        "flux_pct": snap["flux_pct_text"],
+        "fuel_temp_c": snap["fuel_temp_c_text"],
+        "pressure_mpa": snap["pressure_mpa_text"],
+        "reactivity_pcm": snap["reactivity_pcm_text"],
+        "rod_a": snap["rod_a_text"],
+        "state": snap["state"],
+        "scram": snap["scram"],
+        "alarm_level": snap["alarm_level"],
+        "events": snap["events"],
+    }
+
+
+# Faults forced at full power, one trace each. The random injector stays off;
+# the fault is started by name just before step `inject_at`, the same way a
+# test or the operator's fault panel does, so both languages see it on the
+# same tick. These pin the direct plant trips (loss of flow, turbine trip),
+# which the faults-off trace above never reaches.
+FAULT_TRACES = (
+    ("feedwater_failure", 2400, 2500),
+    ("turbine_trip", 2400, 2500),
+)
+
+
+def fault_trace(fault: str, inject_at: int, steps: int) -> dict:
+    """Ramp both banks to 72 % over 60 s, hold (about 107 % power by 120 s),
+    force `fault` at step `inject_at`, then run to `steps`."""
+    sim = host.ReactorHost(seed=1)
+    frames = []
+    program = []
+    for i in range(steps):
+        t = i * 0.05
+        target = 72.0 * min(1.0, t / 60.0)
+        program.append(round(target, 6))
+        if i == inject_at:
+            sim.vm.inject_fault(fault)
+        snap = sim.advance(1, target, target, False, faults_enabled=False)
+        # sparse on the way up, every step for the 2 s after the fault
+        just_after = inject_at <= i < inject_at + 40
+        if i % 100 == 0 or just_after or snap["events"]:
+            frames.append(_frame(i, snap))
+    return {"rules": "reactor_rules.nova", "steps": steps, "fault": fault,
+            "inject_at": inject_at, "rod_program": program, "frames": frames}
+
+
 
 def build_doc() -> dict:
     """The whole golden document. check_parity.py rebuilds this and diffs it
@@ -205,6 +254,7 @@ def build_doc() -> dict:
         "modules": MODULES,
         "cases": [run_case(name, src) for name, src in CASES],
         "reactor_trace": reactor_trace(),
+        "fault_traces": [fault_trace(f, at, n) for f, at, n in FAULT_TRACES],
     }
 
 
@@ -218,8 +268,9 @@ def main() -> int:
 
     failures = sum(1 for c in cases if not c["ok"])
     print("wrote %s" % os.path.relpath(OUT_PATH, ROOT))
-    print("  %d cases (%d expected-error), %d reactor frames"
-          % (len(cases), failures, len(doc["reactor_trace"]["frames"])))
+    print("  %d cases (%d expected-error), %d reactor frames, %d fault traces"
+          % (len(cases), failures, len(doc["reactor_trace"]["frames"]),
+             len(doc["fault_traces"])))
     return 0
 
 

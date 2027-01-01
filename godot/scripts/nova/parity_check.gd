@@ -10,7 +10,9 @@ extends SceneTree
 ## reference and records, for each, the exact lines print() emitted, the
 ## exact host calls made and the exact error text. It also records a
 ## deterministic reactor trace: reactor_rules.nova driven through a scripted
-## rod program with the fault injector off. This script replays all of it
+## rod program with the fault injector off -- plus one trace per fault that
+## is forced at full power (fault_traces), for the trips only a fault can
+## reach. This script replays all of it
 ## inside Godot, through *both* GDScript backends in turn (NovaVM2, the
 ## bytecode VM, and NovaEvaluator, the tree-walker kept as its reference),
 ## and diffs every one against the Python oracle.
@@ -62,6 +64,9 @@ func _initialize() -> void:
 
 		if doc.has("reactor_trace"):
 			_check_reactor_trace(doc["reactor_trace"])
+
+		for fault_trace in doc.get("fault_traces", []):
+			_check_reactor_trace(fault_trace)
 
 		print("")
 		if failures.is_empty():
@@ -178,20 +183,33 @@ func _check_reactor_trace(trace: Dictionary) -> void:
 		var frame: Dictionary = entry
 		by_index[int(frame["i"])] = frame
 
+	# A fault trace names one fault to force just before step inject_at, the
+	# way gen_conformance.py's fault_trace() does on the Python side.
+	var fault_name := String(trace.get("fault", ""))
+	var inject_at := int(trace.get("inject_at", -1))
+	var label := "reactor trace" if fault_name == "" else "fault trace " + fault_name
+
 	var steps := int(trace["steps"])
 	for i in range(steps):
 		var target := float(program[i])
+		if fault_name != "" and i == inject_at:
+			if not bridge.vm.inject_fault(fault_name):
+				failures.append(label + ": cannot inject -- " + bridge.vm.error)
+				checked += 1
+				bridge.free()
+				return
 		var snap := bridge.tick(1, target, target, false, false)
 		if not by_index.has(i):
 			continue
 		checked += 1
-		_compare_frame(by_index[i], snap, i)
+		_compare_frame(by_index[i], snap, i, label)
 
 	bridge.free()
 
 
-func _compare_frame(want: Dictionary, got: Dictionary, index: int) -> void:
-	var label := "reactor frame %d (t=%s)" % [index, str(want["t"])]
+func _compare_frame(want: Dictionary, got: Dictionary, index: int,
+		trace_label: String = "reactor trace") -> void:
+	var label := "%s frame %d (t=%s)" % [trace_label, index, str(want["t"])]
 	for key in ["flux_pct", "fuel_temp_c", "pressure_mpa", "reactivity_pcm",
 			"rod_a", "t"]:
 		var got_key: String = "t_text" if key == "t" else key + "_text"
