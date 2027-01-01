@@ -1138,6 +1138,12 @@ class TestReactorHost(unittest.TestCase):
                               ("feedwater_total_loss", "feedwater_failure")):
             self.assertLess(faults[full]["weight"] * 10,
                             faults[partial]["weight"])
+        # With the xenon fault gone, 0.0375 each keeps a pick a full loss
+        # as often as before (0.10 out of 4.10 then).
+        total = sum(f["weight"] for f in faults.values())
+        full_share = (faults["turbine_trip"]["weight"]
+                      + faults["feedwater_total_loss"]["weight"]) / total
+        self.assertAlmostEqual(full_share, 0.10 / 4.10, places=3)
 
     def test_a_rule_that_reads_dt_runs_without_an_error(self):
         # The host used to pass dt to NovaLang as a Fraction, which it has no

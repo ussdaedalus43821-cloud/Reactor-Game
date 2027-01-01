@@ -75,7 +75,7 @@ snaps back to 0 once nothing sets it.
 **Built-in faults:** `turbine_runback` (120s, `load_frac=0.5`),
 `feedwater_failure` (45s, `flow_frac=0.75`), `rod_stuck` (35s,
 `stuck_bank` seized), and the
-rare full losses that SCRAM, weight 0.05 each: `turbine_trip` (120s,
+rare full losses that SCRAM, weight 0.0375 each: `turbine_trip` (120s,
 `load_frac=0`), `feedwater_total_loss` (45s, `flow_frac=0.3`).
 
 **Scripted scenario trigger pattern:**

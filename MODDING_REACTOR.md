@@ -379,8 +379,8 @@ The six faults shipped with the game:
 |---|---|---|---|
 | `turbine_runback` | 1.0 | 120s | `load_frac = 0.5` — the turbine takes half its load. No trip on its own; ride it out. |
 | `feedwater_failure` | 1.0 | 45s | `flow_frac = 0.75` — one of four pumps lost. No trip on its own; ride it out. |
-| `turbine_trip` | 0.05 | 120s | `load_frac = 0.0` — the turbine stops accepting steam. Rare; trips the plant at once above 10 % power. |
-| `feedwater_total_loss` | 0.05 | 45s | `flow_frac = 0.3` — coolant flow drops to 30%. Rare; trips the plant at once above 10 % power. |
+| `turbine_trip` | 0.0375 | 120s | `load_frac = 0.0` — the turbine stops accepting steam. Rare; trips the plant at once above 10 % power. |
+| `feedwater_total_loss` | 0.0375 | 45s | `flow_frac = 0.3` — coolant flow drops to 30%. Rare; trips the plant at once above 10 % power. |
 | `rod_stuck` | 1.0 | 35s | `stuck_bank = "A"` or `"B"` (picked once, on entry) — that bank's drive seizes and won't move. |
 
 At any moment, **at most one fault is active.** The engine picks by
