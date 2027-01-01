@@ -206,6 +206,21 @@ Euler appears nowhere; `test_rk4_is_fourth_order` halves the step and
 asserts the error drops by more than 8x, which a first-order method cannot
 do.
 
+**Substeps and range limits.** `step(dt)` runs any `dt` as equal substeps
+of at most 0.05 s, so `step(5)` is exactly 100 calls of `step(0.05)`. Before
+each substep an integer stability test checks two things: how negative the
+reactivity is, and how hard high power is driving the Doppler feedback. If
+the substep is too long for explicit RK4, it is halved, and each half is
+tested again, down to 12 halvings. In normal play nothing is ever split.
+Every RK4 stage is also checked against range limits (n at most 1e5, each
+precursor at most 1e6, temperature within 1e5 °C). Inside those, no value
+can overflow GDScript's 36-digit wide integers or its 64-bit stored state.
+If a value still lands outside at the deepest split, it is held at the
+limit, and the host logs `PHYSICS RANGE LIMIT` once. The old 12000 °C
+ceiling, applied at every RK4 stage, is gone, because it was hiding
+instability rather than modelling anything. `conformance.json`'s
+`core_traces` pin the splits and the backstop integer for integer in Godot.
+
 **`LAMBDA_STAR = 0.01`.** The real prompt-neutron generation time of a
 thermal reactor is about 2×10⁻⁵ s. At a 0.05 s step that makes the kinetics
 equation far too stiff for explicit RK4 — stability needs `|dt·λ| < 2.785`,

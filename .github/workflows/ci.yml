@@ -137,6 +137,8 @@ jobs:
             grep -F "parity OK (${backend})" "$RUNNER_TEMP/parity.log" \
               || { echo "::error::parity_check.gd did not report 'parity OK (${backend})'"; exit 1; }
           done
+          grep -F "core parity OK" "$RUNNER_TEMP/parity.log" \
+            || { echo "::error::parity_check.gd did not report 'core parity OK'"; exit 1; }
 
       - name: Corpus check (corpus_check.gd, both backends)
         working-directory: godot
@@ -156,6 +158,6 @@ jobs:
           {
             echo "### Godot ${GODOT_VERSION}, commit ${GITHUB_SHA}"
             echo '```'
-            grep -hE "^(parity|corpus) OK|cases differ|parity failure|FAIL " "$RUNNER_TEMP/parity.log" "$RUNNER_TEMP/corpus.log" 2>/dev/null | head -40 || true
+            grep -hE "^(core parity|parity|corpus) OK|cases differ|parity failure|FAIL " "$RUNNER_TEMP/parity.log" "$RUNNER_TEMP/corpus.log" 2>/dev/null | head -40 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

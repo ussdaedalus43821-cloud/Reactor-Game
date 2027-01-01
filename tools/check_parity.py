@@ -310,10 +310,11 @@ def check_conformance() -> None:
     rebuilt = gen_conformance.build_doc()
     if committed == rebuilt:
         notes.append("conformance: %d cases + %d reactor frames + %d fault "
-                     "traces, up to date"
+                     "traces + %d core traces, up to date"
                      % (len(rebuilt["cases"]),
                         len(rebuilt["reactor_trace"]["frames"]),
-                        len(rebuilt.get("fault_traces", []))))
+                        len(rebuilt.get("fault_traces", [])),
+                        len(rebuilt.get("core_traces", []))))
         return
 
     problems.append("conformance.json is stale -- the reference no longer "

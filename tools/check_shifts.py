@@ -5,7 +5,8 @@ check_shifts.py -- can a shift still be won?
 Plays six full shifts (seeds 0-5) on the reference host with the fault
 injector on, the way the game runs: both banks ramped to 72 % over the first
 minute and then left alone, which holds the plant at about 107 % power. Every
-shift must end in victory, with no SCRAM and no meltdown. This is the check
+shift must end in victory, with no SCRAM, no meltdown and no error in the
+control rules. This is the check
 that the common faults (turbine runback, one feedwater pump lost) can be
 ridden out, and that the full losses that trip the plant are rare enough not
 to make the 15-minute win a matter of luck.
@@ -43,7 +44,7 @@ def play(seed: int) -> dict:
         for event in snap["events"]:
             if event.startswith("ALARM: "):
                 faults.append(event[len("ALARM: "):])
-            if "SCRAM" in event:
+            if "SCRAM" in event or "CONTROL LOGIC FAULT" in event:
                 trips.append(event)
         if snap["game_over"]:
             break

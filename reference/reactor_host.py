@@ -51,6 +51,7 @@ MAX_STEPS_PER_TICK = 60
 DECAY_HEAT_INITIAL_FRAC = 7.0
 DECAY_HEAT_TAU_S = 130.0
 GRID_N = 10
+RANGE_LIMIT_EVENT = "PHYSICS RANGE LIMIT -- CORE VALUES HELD AT THEIR LIMITS"
 
 # Exactly the names nova_bridge.gd registers. Order is irrelevant; membership
 # is not -- check_parity.py compares this set against the GDScript one.
@@ -196,6 +197,7 @@ class ReactorHost:
 
         self.pending_events = ["SIMULATION RESET -- REACTOR SUBCRITICAL"]
         self.history = []
+        self.range_reported = False
 
         self.vm.reset(seed if seed is not None else 0)
         if self.vm.error:
@@ -238,6 +240,12 @@ class ReactorHost:
         # 3. Integrate the core.
         self.physics.step(dt, self.rod_a, self.rod_b, self.flow_frac,
                           self.load_frac, self.xenon_pcm, decay)
+        # The integrator's last-resort backstop held a value at its range
+        # limit. It never should; if it does, say so once rather than let
+        # the numbers quietly stop meaning anything.
+        if self.physics.range_limited and not self.range_reported:
+            self.range_reported = True
+            self.pending_events.append(RANGE_LIMIT_EVENT)
 
         # 4. Run the policy. Its outputs are the plant's boundary conditions
         #    for the *next* substep -- one 50 ms lag, which keeps the loop
@@ -268,7 +276,10 @@ class ReactorHost:
             "victory": self.victory,
             "meltdown": self.meltdown,
         }
-        if not self.vm.tick(dt, inputs, faults_enabled):
+        # dt goes to NovaLang as the same bounded float Godot passes (0.05).
+        # Passed as a Fraction, it was a value NovaLang has no type for, and
+        # every rule that reads dt (xenon_recovery, auto_regulate) failed.
+        if not self.vm.tick(self._bound(dt), inputs, faults_enabled):
             self.error = self.vm.error
             self.pending_events.append("CONTROL LOGIC FAULT -- " + self.vm.error)
             return

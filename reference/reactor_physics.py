@@ -5,11 +5,29 @@ Six-group delayed-neutron point kinetics coupled to a lumped thermal-
 hydraulic model, integrated with fixed-step classical RK4.
 
 The integrator is fixed-scale integer arithmetic. Neutron density and
-the precursors are held at 1e-15, temperatures at 1e-9 degC. Each
+the precursors are held at 1e-18, temperatures at 1e-12 degC. Each
 multiply-divide rounds half-up back to that working scale, so integer
 width stays bounded inside the step. At the end of the step the working
 value is stored at a coarser scale and the leftover working units are
 carried as an integer remainder. No binary float enters the step.
+
+Step control. A step of any length is split into equal substeps no longer
+than MAX_SUBSTEP (0.05 s), so step(5) runs as 100 substeps of 0.05 s and
+gives the same answer as 100 calls of step(0.05). A substep that the
+stability test (_stable) says is too long for explicit RK4 -- a very
+negative reactivity, or a very high power driving the Doppler feedback --
+is halved, and each half is tested again from its own start, down to
+MAX_SPLIT_DEPTH halvings. The test and every split are integer
+arithmetic, so the schedule is the same in both languages.
+
+Range limits. Every RK4 stage and every result is checked against
+N_LIMIT_W, C_LIMIT_W and T_LIMIT_W before it is used. Inside those limits
+no intermediate value can exceed the GDScript port's 36-digit wide
+integers or its signed 64-bit stored state. A stage outside them rejects
+the substep, which is then halved. Only if that still fails at the deepest
+split is the value held at the limit, and range_limited records it. The
+temperature ceiling that used to be applied at every stage, at 12000 degC,
+is gone: it was hiding RK4 instability, not modelling anything.
 
 This module is pure physics: no I/O, no control logic, no game rules.
 Control logic lives in reactor_rules.nova.
@@ -58,8 +76,6 @@ TAU_OUTLET = xm.from_decimal("3.0")
 T_COLD_C = xm.from_decimal("270")
 
 MIN_FLUX = xm.from_decimal("1e-12")
-TEMP_FLOOR_C = xm.from_decimal("-50")
-TEMP_CEILING_C = xm.from_decimal("12000")
 
 PRESSURE_BASE_MPA = xm.from_decimal("15.5")
 PRESSURE_PER_C = xm.from_decimal("0.02")
@@ -96,8 +112,30 @@ LAMBDA_NUM = [124, 305, 1110, 3010, 11400, 30100]
 LAMBDA_DEN = 10000
 
 MIN_N_W = 10000                # 1e-12 flux == 1e-14 n, at NW = 1e18
-TEMP_FLOOR_W = -50 * TW
-TEMP_CEIL_W = 12000 * TW
+
+# Substep control (see the module docstring).
+MAX_SUBSTEP_NUM = 1            # 0.05 s, as a fraction of a second
+MAX_SUBSTEP_DEN = 20
+MAX_SPLIT_DEPTH = 12           # a 0.05 s substep can split into 4096
+# Stability test, for a substep of h seconds:
+#   h * (|rho - beta| / Lambda + STIFF_RATE_BASE) <= 1
+#   h^2 * STIFF_COUPLING * n <= 1
+# |rho - beta| / Lambda in 1/s is |rho - beta|_upcm / 1e9 (Lambda = 0.01).
+# STIFF_RATE_BASE covers the fastest precursor (3.01/s) and the thermal
+# rates (0.8 + 0.15 + 0.33/s). STIFF_COUPLING is the Doppler loop gain,
+# |alpha_fuel| / Lambda * (100 / C_fuel) = 1.8e-5 / 0.01 * 50 = 0.09 per s^2
+# per unit n, rounded up to 1/10. Explicit RK4 is stable to about 2.8 on
+# both axes, so these keep a factor of about 2.8 in hand.
+STIFF_RATE_BASE_UPCM = 4 * 1000000000     # 4 /s, in the same units
+STIFF_COUPLING_DEN = 10                    # 0.1 per s^2 per unit n
+
+# Range limits, in working units. n <= 1e5 (flux 1e7 %), each precursor
+# <= 1e6, |temperature| <= 1e5 degC. At these limits the widest product in
+# _derivs is about 1.6e35, under the GDScript wide integer's 1e36, and the
+# widest stored value is 1e18, under 2^63.
+N_LIMIT_W = 100000 * NW
+C_LIMIT_W = 1000000 * NW
+T_LIMIT_W = 100000 * TW
 
 BACKEND = "exact"
 
@@ -249,33 +287,130 @@ def _axpy(y, k, num, den):
     out = [0] * 10
     for i in range(10):
         out[i] = y[i] + mul_div(k[i], num, den)
-    return _sanitise(out)
+    return out
 
 
-def _sanitise(y):
+def _floors(y):
+    """The model's own floors, applied once at the end of a substep: the
+    neutron source keeps n at or above MIN_N_W, and a precursor population
+    cannot be negative. Neither is a stability guard."""
     if y[0] < MIN_N_W:
         y[0] = MIN_N_W
     for i in range(1, 7):
         if y[i] < 0:
             y[i] = 0
-    for i in (7, 8, 9):
-        y[i] = clamp(y[i], TEMP_FLOOR_W, TEMP_CEIL_W)
     return y
 
 
-def _rk4(y, dt_num, dt_den, p):
+def _limit(i):
+    if i == 0:
+        return N_LIMIT_W
+    if i < 7:
+        return C_LIMIT_W
+    return T_LIMIT_W
+
+
+def _in_range(y) -> bool:
+    for i in range(10):
+        lim = _limit(i)
+        if y[i] > lim or y[i] < -lim:
+            return False
+    return True
+
+
+def _hold_at_limits(y):
+    held = False
+    for i in range(10):
+        lim = _limit(i)
+        if y[i] > lim:
+            y[i] = lim
+            held = True
+        elif y[i] < -lim:
+            y[i] = -lim
+            held = True
+    return y, held
+
+
+def _stable(y, h_num, h_den, p) -> bool:
+    """Integer stability test for an RK4 substep of h_num/h_den seconds."""
+    rho = total_reactivity_upcm(p["rod_a"], p["rod_b"], y[7], y[8], p["xenon"])
+    rate = abs(rho - BETA_TOTAL_UPCM) + STIFF_RATE_BASE_UPCM
+    if h_num * rate > h_den * 1000000000:
+        return False
+    # h^2 * n / 10 <= 1, with n = y[0] / NW
+    n_w = y[0] if y[0] > 0 else 0
+    return h_num * h_num * n_w <= h_den * h_den * STIFF_COUPLING_DEN * NW
+
+
+def _rk4(y, dt_num, dt_den, p, force=False):
+    """One RK4 substep. Returns (state, held). Returns (None, False) when a
+    stage or the result leaves the range limits and force is False; with
+    force, out-of-range values are held at the limits and held is True."""
+    held = False
     k1 = _derivs(y, p)
     y2 = _axpy(y, k1, dt_num, 2 * dt_den)
+    if not _in_range(y2):
+        if not force:
+            return None, False
+        y2, h = _hold_at_limits(y2)
+        held = held or h
     k2 = _derivs(y2, p)
     y3 = _axpy(y, k2, dt_num, 2 * dt_den)
+    if not _in_range(y3):
+        if not force:
+            return None, False
+        y3, h = _hold_at_limits(y3)
+        held = held or h
     k3 = _derivs(y3, p)
     y4 = _axpy(y, k3, dt_num, dt_den)
+    if not _in_range(y4):
+        if not force:
+            return None, False
+        y4, h = _hold_at_limits(y4)
+        held = held or h
     k4 = _derivs(y4, p)
     out = [0] * 10
     for i in range(10):
         combo = k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]
         out[i] = y[i] + mul_div(combo, dt_num, 6 * dt_den)
-    return _sanitise(out)
+    if not _in_range(out):
+        if not force:
+            return None, False
+        out, h = _hold_at_limits(out)
+        held = held or h
+    return _floors(out), held
+
+
+def _integrate(y, h_num, h_den, p, depth):
+    """Advance y by h_num/h_den seconds, halving while the substep is too
+    long. Returns (state, held, substeps)."""
+    if depth < MAX_SPLIT_DEPTH and not _stable(y, h_num, h_den, p):
+        y, held_a, n_a = _integrate(y, h_num, 2 * h_den, p, depth + 1)
+        y, held_b, n_b = _integrate(y, h_num, 2 * h_den, p, depth + 1)
+        return y, held_a or held_b, n_a + n_b
+    out, held = _rk4(y, h_num, h_den, p, force=depth >= MAX_SPLIT_DEPTH)
+    if out is None:
+        y, held_a, n_a = _integrate(y, h_num, 2 * h_den, p, depth + 1)
+        y, held_b, n_b = _integrate(y, h_num, 2 * h_den, p, depth + 1)
+        return y, held_a or held_b, n_a + n_b
+    return out, held, 1
+
+
+def reduce_ratio(num: int, den: int) -> tuple[int, int]:
+    """num/den in lowest terms (both positive). Keeps the substep's
+    denominator small, so it stays in a native int in the GDScript port."""
+    a, b = num, den
+    while b:
+        a, b = b, a % b
+    return num // a, den // a
+
+
+def substep_count(dt_num: int, dt_den: int) -> int:
+    """How many equal substeps of at most MAX_SUBSTEP a step of
+    dt_num/dt_den seconds is split into (ceiling division)."""
+    top = dt_num * MAX_SUBSTEP_DEN
+    bottom = dt_den * MAX_SUBSTEP_NUM
+    return max(1, (top + bottom - 1) // bottom)
 
 
 def state_bit_sizes(stored, rem) -> dict:
@@ -313,6 +448,8 @@ class ReactorPhysics:
         self._store(y)
         self.reactivity_pcm = Fraction(0)
         self.last_step_bits = 0
+        self.last_substeps = 0
+        self.range_limited = False
 
     def _working(self):
         y = [0] * 10
@@ -333,6 +470,13 @@ class ReactorPhysics:
             widest = max(widest, abs(y[i]).bit_length(), abs(stored).bit_length(),
                          abs(rem).bit_length())
         self.last_step_bits = widest
+
+    def load_state(self, stored, rem):
+        """Replace the integrator state (stored values and remainders, ten
+        of each). For tests and conformance traces that start the core
+        somewhere a normal run cannot reach quickly."""
+        self.stored = [int(v) for v in stored]
+        self.rem = [int(v) for v in rem]
 
     def _n_w(self) -> int:
         return self.stored[0] * (NW // NS) + self.rem[0]
@@ -404,7 +548,24 @@ class ReactorPhysics:
             "xenon": as_upcm(xenon_pcm),
             "decay": as_micro(decay_heat_pct),
         }
-        y = _rk4(self._working(), dt_num, dt_den, p)
+        # Equal substeps of at most 0.05 s, each halved further if _stable
+        # says so. range_limited latches until reset() if any value ever
+        # had to be held at a range limit.
+        count = substep_count(dt_num, dt_den)
+        h_num, h_den = reduce_ratio(dt_num, dt_den * count)
+        y = self._working()
+        # A state already outside the limits (only load_state can make one)
+        # is held at them before any arithmetic, so nothing overflows.
+        if not _in_range(y):
+            y, _ = _hold_at_limits(y)
+            self.range_limited = True
+        substeps = 0
+        for _ in range(count):
+            y, held, n = _integrate(y, h_num, h_den, p, 0)
+            substeps += n
+            if held:
+                self.range_limited = True
+        self.last_substeps = substeps
         self._store(y)
         self.reactivity_pcm = Fraction(total_reactivity_upcm(
             p["rod_a"], p["rod_b"], self._t_w(7), self._t_w(8), p["xenon"]), PCM_U)

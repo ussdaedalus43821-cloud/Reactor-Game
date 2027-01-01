@@ -6,6 +6,13 @@ extends RefCounted
 ## Integer fixed-scale port of reference/reactor_physics.py. Working state
 ## is held at 1e-18 and 1e-12 degC. Each multiply-divide rounds half-up.
 ## The stored state is coarser, and the leftover working units are carried.
+##
+## A step of any length runs as equal substeps of at most 0.05 s, each
+## halved while _stable() says explicit RK4 would not be stable, down to
+## MAX_SPLIT_DEPTH halvings. Every RK4 stage and result is checked against
+## the range limits, so no wide product passes 1e36 and no stored value
+## passes 2^63. See the reference module's docstring; the two must match
+## bit for bit.
 
 const BETA_I_TEXT := ["0.000215", "0.001424", "0.001274", "0.002568", "0.000748", "0.000273"]
 const LAMBDA_I_TEXT := ["0.0124", "0.0305", "0.111", "0.301", "1.14", "3.01"]
@@ -34,10 +41,24 @@ const LAMBDA_NUM := [124, 305, 1110, 3010, 11400, 30100]
 const LAMBDA_DEN := 10000
 const MIN_N_W := 10000
 
+const MAX_SUBSTEP_NUM := 1
+const MAX_SUBSTEP_DEN := 20
+const MAX_SPLIT_DEPTH := 12
+const STIFF_RATE_BASE_UPCM := 4000000000
+const STIFF_COUPLING_DEN := 10
+
+# Range limits in working units, as decimal strings for the wide integers:
+# n <= 1e5, each precursor <= 1e6, |temperature| <= 1e5 degC.
+const N_LIMIT_W_TEXT := "100000000000000000000000"
+const C_LIMIT_W_TEXT := "1000000000000000000000000"
+const T_LIMIT_W_TEXT := "100000000000000000"
+
 var stored: Array = []
 var rem: Array = []
 var reactivity_pcm: Dictionary = {}
 var last_step_bits := 0
+var last_substeps := 0
+var range_limited := false
 
 var _y: Array = []
 var _rod_a := 0
@@ -66,6 +87,8 @@ func reset() -> void:
 	rem.resize(10)
 	_store(y)
 	reactivity_pcm = ExactMath.rat(0, 1)
+	last_substeps = 0
+	range_limited = false
 
 
 static func as_rat(v) -> Dictionary:
@@ -183,6 +206,15 @@ static func _wide_to_small(a: Array) -> int:
 		v += int(a[i]) * place
 		place *= ExactMath.WBASE
 	return v if int(a[0]) > 0 else -v
+
+
+## Replace the integrator state (ten stored values and ten remainders). For
+## conformance traces that start the core where a normal run cannot reach
+## quickly; mirrors ReactorPhysics.load_state in the reference.
+func load_state(new_stored: Array, new_rem: Array) -> void:
+	for i in range(10):
+		stored[i] = int(new_stored[i])
+		rem[i] = int(new_rem[i])
 
 
 func n_exact() -> Dictionary:
@@ -312,32 +344,106 @@ func _axpy(y: Array, k: Array, num: int, den: int) -> Array:
 	var out: Array = []
 	for i in range(10):
 		out.append(ExactMath.w_add(y[i], ExactMath.w_mul_div(k[i], num, den)))
-	return _sanitise(out)
+	return out
 
 
-func _sanitise(y: Array) -> Array:
+## The model's own floors, once at the end of a substep: the neutron source
+## keeps n at or above MIN_N_W, and no precursor population is negative.
+func _floors(y: Array) -> Array:
 	if ExactMath.w_cmp_signed(y[0], ExactMath.w_from_int(MIN_N_W)) < 0:
 		y[0] = ExactMath.w_from_int(MIN_N_W)
 	for i in range(1, 7):
 		if int(y[i][0]) < 0:
 			y[i] = ExactMath.w_zero()
-	var floor_t := ExactMath.w_from_int(-50 * TW)
-	var ceil_t := ExactMath.w_from_int(12000 * TW)
-	for i in range(7, 10):
-		if ExactMath.w_cmp_signed(y[i], floor_t) < 0:
-			y[i] = floor_t
-		elif ExactMath.w_cmp_signed(y[i], ceil_t) > 0:
-			y[i] = ceil_t
 	return y
 
 
-func _rk4(y: Array, dt_num: int, dt_den: int) -> Array:
+static func _w_from_text(text: String) -> Array:
+	# Decimal digits into the [sign, limb0..limb3] base-1e9 layout.
+	var out := [1, 0, 0, 0, 0]
+	var end := text.length()
+	var i := 1
+	while end > 0 and i <= 4:
+		var start := maxi(0, end - 9)
+		out[i] = int(text.substr(start, end - start))
+		end = start
+		i += 1
+	return out
+
+
+static var _limits: Array = []
+
+
+static func _limit(i: int) -> Array:
+	if _limits.is_empty():
+		_limits = [_w_from_text(N_LIMIT_W_TEXT), _w_from_text(C_LIMIT_W_TEXT),
+				_w_from_text(T_LIMIT_W_TEXT)]
+	if i == 0:
+		return _limits[0]
+	if i < 7:
+		return _limits[1]
+	return _limits[2]
+
+
+func _in_range(y: Array) -> bool:
+	for i in range(10):
+		if ExactMath.w_cmp_abs(y[i], _limit(i)) > 0:
+			return false
+	return true
+
+
+## Holds every value outside its limit at the limit, keeping its sign.
+## Returns true if anything was held.
+func _hold_at_limits(y: Array) -> bool:
+	var held := false
+	for i in range(10):
+		var lim: Array = _limit(i)
+		if ExactMath.w_cmp_abs(y[i], lim) > 0:
+			var v: Array = [int(y[i][0]), int(lim[1]), int(lim[2]), int(lim[3]), int(lim[4])]
+			y[i] = v
+			held = true
+	return held
+
+
+## Integer stability test for an RK4 substep of h_num/h_den seconds.
+func _stable(y: Array, h_num: int, h_den: int) -> bool:
+	var rho := _rho_upcm(y[7], y[8])
+	var rate := absi(rho - BETA_TOTAL_UPCM) + STIFF_RATE_BASE_UPCM
+	if ExactMath.w_cmp_signed(ExactMath.w_mul_int(ExactMath.w_from_int(rate), h_num),
+			ExactMath.w_mul_int(ExactMath.w_from_int(h_den), 1000000000)) > 0:
+		return false
+	var n_w: Array = y[0] if int(y[0][0]) > 0 else ExactMath.w_zero()
+	var lhs := ExactMath.w_mul_int(n_w, h_num * h_num)
+	var rhs := ExactMath.w_mul_int(ExactMath.w_from_int(h_den * h_den * STIFF_COUPLING_DEN), NW)
+	return ExactMath.w_cmp_signed(lhs, rhs) <= 0
+
+
+var _rk4_held := false
+
+
+## One RK4 substep. Returns [] when a stage or the result leaves the range
+## limits and force is false; with force, out-of-range values are held at
+## the limits and _rk4_held is set.
+func _rk4(y: Array, dt_num: int, dt_den: int, force: bool = false) -> Array:
+	_rk4_held = false
 	var k1 := _derivs(y)
 	var y2 := _axpy(y, k1, dt_num, 2 * dt_den)
+	if not _in_range(y2):
+		if not force:
+			return []
+		_rk4_held = _hold_at_limits(y2) or _rk4_held
 	var k2 := _derivs(y2)
 	var y3 := _axpy(y, k2, dt_num, 2 * dt_den)
+	if not _in_range(y3):
+		if not force:
+			return []
+		_rk4_held = _hold_at_limits(y3) or _rk4_held
 	var k3 := _derivs(y3)
 	var y4 := _axpy(y, k3, dt_num, dt_den)
+	if not _in_range(y4):
+		if not force:
+			return []
+		_rk4_held = _hold_at_limits(y4) or _rk4_held
 	var k4 := _derivs(y4)
 	var out: Array = []
 	for i in range(10):
@@ -345,7 +451,48 @@ func _rk4(y: Array, dt_num: int, dt_den: int) -> Array:
 		combo = ExactMath.w_add(combo, ExactMath.w_mul_int(k3[i], 2))
 		combo = ExactMath.w_add(combo, k4[i])
 		out.append(ExactMath.w_add(y[i], ExactMath.w_mul_div(combo, dt_num, 6 * dt_den)))
-	return _sanitise(out)
+	if not _in_range(out):
+		if not force:
+			return []
+		_rk4_held = _hold_at_limits(out) or _rk4_held
+	return _floors(out)
+
+
+var _held_in_step := false
+var _substeps_in_step := 0
+
+
+## Advances y by h_num/h_den seconds, halving while the substep is too long.
+func _integrate(y: Array, h_num: int, h_den: int, depth: int) -> Array:
+	if depth < MAX_SPLIT_DEPTH and not _stable(y, h_num, h_den):
+		var half := _integrate(y, h_num, 2 * h_den, depth + 1)
+		return _integrate(half, h_num, 2 * h_den, depth + 1)
+	var out := _rk4(y, h_num, h_den, depth >= MAX_SPLIT_DEPTH)
+	if out.is_empty():
+		var half2 := _integrate(y, h_num, 2 * h_den, depth + 1)
+		return _integrate(half2, h_num, 2 * h_den, depth + 1)
+	if _rk4_held:
+		_held_in_step = true
+	_substeps_in_step += 1
+	return out
+
+
+## num/den in lowest terms, both positive.
+static func reduce_ratio(num: int, den: int) -> Array:
+	var a := num
+	var b := den
+	while b != 0:
+		var t := a % b
+		a = b
+		b = t
+	return [num / a, den / a]
+
+
+## Equal substeps of at most 0.05 s that a step of dt_num/dt_den s needs.
+static func substep_count(dt_num: int, dt_den: int) -> int:
+	var top := dt_num * MAX_SUBSTEP_DEN
+	var bottom := dt_den * MAX_SUBSTEP_NUM
+	return maxi(1, (top + bottom - 1) / bottom)
 
 
 func step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay_pct) -> Dictionary:
@@ -356,7 +503,21 @@ func step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay_pct) -> Dicti
 	_xenon = as_upcm(xenon_pcm)
 	_decay = as_micro(decay_pct)
 	var ratio := _dt_ratio(dt)
-	var y := _rk4(_working(), ratio[0], ratio[1])
+	var count := substep_count(ratio[0], ratio[1])
+	var h := reduce_ratio(ratio[0], ratio[1] * count)
+	var y := _working()
+	_held_in_step = false
+	_substeps_in_step = 0
+	# A state already outside the limits (only load_state can make one) is
+	# held at them before any arithmetic, so nothing overflows.
+	if not _in_range(y):
+		_hold_at_limits(y)
+		_held_in_step = true
+	for _i in range(count):
+		y = _integrate(y, h[0], h[1], 0)
+	last_substeps = _substeps_in_step
+	if _held_in_step:
+		range_limited = true
 	_store(y)
 	var rho := _rho_upcm(
 			ExactMath.w_add(ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[7])), TW / TS), ExactMath.w_from_int(int(rem[7]))),
