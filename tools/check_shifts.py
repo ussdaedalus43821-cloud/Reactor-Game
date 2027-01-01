@@ -9,7 +9,7 @@ minute, then an operator who holds the flux near 100 % by nudging both banks
 end in victory, with no SCRAM, no meltdown and no error in the control
 rules. The one exception is a shift whose first SCRAM is the plant trip
 caused by one of the rare full losses (a full turbine trip or all feedwater
-pumps lost) that had already struck: those trip the plant by design and
+pumps lost) that is active at that moment: those trip the plant by design and
 cannot be ridden out. Even then at least MIN_WINS of the six must be won,
 and a control-logic fault or a meltdown is never excused. This is the check
 that the common faults (turbine runback, one feedwater pump lost) and the
@@ -57,6 +57,7 @@ def play(seed: int, faults_on: bool = True, hold: bool = True) -> dict:
     sim = host.ReactorHost(seed=seed)
     dt = float(phys.PHYSICS_DT)
     faults, trips, errors = [], [], []
+    active = []           # faults that have struck and not yet cleared
     snap = sim.snapshot()
     target = 0.0
     for i in range(int(LIMIT_S / dt)):
@@ -69,11 +70,14 @@ def play(seed: int, faults_on: bool = True, hold: bool = True) -> dict:
         for event in snap["events"]:
             if event.startswith("ALARM: "):
                 faults.append(event[len("ALARM: "):])
+                active.append(event[len("ALARM: "):])
+            elif event.endswith(" CLEARED") and event[:-len(" CLEARED")] in active:
+                active.remove(event[:-len(" CLEARED")])
             if "CONTROL LOGIC FAULT" in event:
                 errors.append(event)
             if "SCRAM" in event:
-                # Which full losses had struck by the time of this trip.
-                trips.append((event, list(faults)))
+                # Which faults were still active at the time of this trip.
+                trips.append((event, list(active)))
         if snap["game_over"]:
             break
     return {"seed": seed, "t": snap["t"], "victory": bool(snap["victory"]),
