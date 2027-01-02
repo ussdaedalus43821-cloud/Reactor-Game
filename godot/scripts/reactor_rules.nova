@@ -77,10 +77,6 @@ params {
     fault_gap_min_s       = 45.0
     fault_gap_max_s       = 90.0
 
-    # ---- xenon ----
-    xenon_max_pcm         = 400.0
-    xenon_ramp_s          = 60.0
-
     # ---- optional autopilot (0 = manual, the default) ----
     auto_rod_control      = 0.0
     auto_target_power_pct = 100.0
@@ -94,7 +90,8 @@ effects {
     flow_frac       = 1.0
     load_frac       = 1.0
     stuck_bank      = ""
-    xenon_pcm       = 0.0   persistent
+    xenon_pcm       = 0.0   # extra reactivity a mod can add; the core
+                            # models xenon-135 itself
     stuck_bank_pick = "A"   persistent
 }
 
@@ -272,15 +269,6 @@ rule cooldown_complete priority 50 edge {
 }
 
 # ==========================================================================
-# XENON -- keeps decaying after the poisoning fault clears
-# ==========================================================================
-
-rule xenon_recovery priority 20 {
-    when  active_fault != "xenon_poisoning" and xenon_pcm < 0.0
-    then  set xenon_pcm = min(0.0, xenon_pcm + (xenon_max_pcm / xenon_ramp_s) * dt)
-}
-
-# ==========================================================================
 # OPTIONAL AUTOPILOT -- set auto_rod_control = 1 in params to enable
 # ==========================================================================
 
@@ -315,20 +303,18 @@ fault feedwater_failure weight 1.0 duration 45.0 label "FEEDWATER PUMP FAILURE -
 # trips on them straight away (plant_trip), as a real plant does. Nothing the
 # operator does can save the shift from one; they are kept rare so that a
 # shift is mostly won or lost on skill.
-fault turbine_trip weight 0.05 duration 120.0 label "TURBINE TRIP" {
+# 0.0375 each keeps a pick a full loss 2.4 % of the time (0.075 out of
+# 3.075), the same as before the xenon fault left the pool.
+fault turbine_trip weight 0.0375 duration 120.0 label "TURBINE TRIP" {
     set load_frac = 0.0
 }
 
-fault feedwater_total_loss weight 0.05 duration 45.0 label "ALL FEEDWATER PUMPS LOST" {
+fault feedwater_total_loss weight 0.0375 duration 45.0 label "ALL FEEDWATER PUMPS LOST" {
     set flow_frac = 0.3
 }
 
 fault rod_stuck weight 1.0 duration 35.0 label "CONTROL ROD BANK STUCK" {
     set stuck_bank = stuck_bank_pick
-}
-
-fault xenon_poisoning weight 1.0 duration 60.0 label "XENON POISONING" {
-    set xenon_pcm = 0.0 - xenon_max_pcm * ramp(fault_elapsed / xenon_ramp_s)
 }
 
 # The bank a stuck-rod fault seizes is latched once, on the rising edge of

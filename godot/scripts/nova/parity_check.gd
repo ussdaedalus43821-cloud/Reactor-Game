@@ -230,7 +230,8 @@ func _check_core_trace(trace: Dictionary) -> void:
 	var label := "core trace " + String(trace["name"])
 	var core := ReactorCore.new()
 	var start: Dictionary = trace["start"]
-	core.load_state(_ints(start["stored"]), _ints(start["rem"]))
+	core.load_state(_ints(start["stored"]), _ints(start["rem"]),
+			String(start["iodine"]).to_int(), String(start["xenon"]).to_int())
 	var dt := String(trace["dt"])
 	var rods := String(trace["rods"])
 	var flow := String(trace["flow"])
@@ -247,6 +248,12 @@ func _check_core_trace(trace: Dictionary) -> void:
 				if str(want[i]) != str(int(got[i])):
 					_fail(where, "%s[%d]" % [key, i], want[i], int(got[i]))
 					return
+		if str(frame["iodine"]) != str(core.iodine):
+			_fail(where, "iodine", frame["iodine"], core.iodine)
+			return
+		if str(frame["xenon"]) != str(core.xenon):
+			_fail(where, "xenon", frame["xenon"], core.xenon)
+			return
 		if int(frame["substeps"]) != core.last_substeps:
 			_fail(where, "substeps", frame["substeps"], core.last_substeps)
 			return
@@ -266,7 +273,7 @@ func _compare_frame(want: Dictionary, got: Dictionary, index: int,
 		trace_label: String = "reactor trace") -> void:
 	var label := "%s frame %d (t=%s)" % [trace_label, index, str(want["t"])]
 	for key in ["flux_pct", "fuel_temp_c", "pressure_mpa", "reactivity_pcm",
-			"rod_a", "t"]:
+			"xenon_pcm", "rod_a", "t"]:
 		var got_key: String = "t_text" if key == "t" else key + "_text"
 		if str(want[key]) != str(got[got_key]):
 			_fail(label, key, want[key], got[got_key])

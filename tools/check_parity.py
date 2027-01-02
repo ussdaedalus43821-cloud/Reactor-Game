@@ -138,7 +138,11 @@ def check_physics() -> None:
             ("NS", r"^NS = (\d+)", r"const NS := (\d+)"),
             ("TS", r"^TS = (\d+)", r"const TS := (\d+)"),
             ("PHYSICS_HZ", r"^PHYSICS_HZ = (\d+)", r"const PHYSICS_HZ := (\d+)"),
-    ):
+    ) + tuple(
+            (n, r"^%s = (\d+)" % n, r"const %s := (\d+)" % n)
+            for n in ("XENON_TIME_SCALE", "XE_SCALE", "XE_RATE_DEN",
+                      "XE_LAMBDA_I", "XE_LAMBDA_X", "XE_BURN", "XE_F_I",
+                      "XE_F_X")):
         pm = re.search(py_pat, py_text, re.MULTILINE)
         gm = re.search(gd_pat, gd_text)
         if not pm or not gm:

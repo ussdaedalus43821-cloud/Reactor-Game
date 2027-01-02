@@ -239,7 +239,7 @@ makes a cleared fault stop acting on the plant with no cleanup code:
 ```nova
 effects {
     flow_frac = 1.0              # snaps back to 1.0 every tick
-    xenon_pcm = 0.0 persistent   # keeps its value; a rule decays it
+    stuck_bank_pick = "A" persistent   # keeps its value between ticks
 }
 ```
 

@@ -139,6 +139,10 @@ jobs:
           done
           grep -F "core parity OK" "$RUNNER_TEMP/parity.log" \
             || { echo "::error::parity_check.gd did not report 'core parity OK'"; exit 1; }
+          # A runtime error inside a comparison aborts it without a failure line, so any script error fails the check.
+          if grep -F "SCRIPT ERROR" "$RUNNER_TEMP/parity.log"; then
+            echo "::error::parity_check.gd hit a script error"; exit 1
+          fi
 
       - name: Corpus check (corpus_check.gd, both backends)
         working-directory: godot

@@ -56,6 +56,29 @@ const STIFF_RATE_BASE := 4
 
 # Range limits in working units, as decimal strings for the wide integers:
 # n <= 1e5, each precursor <= 5e6, |temperature| <= 1e5 degC.
+# Xenon-135: iodine and xenon as fractions of their 100 % flux equilibrium,
+# at XE_SCALE, stepped once per 0.05 s substep with an integer Heun step.
+# XENON_TIME_SCALE = 60 IS A TEMPORARY STAND-IN, NOT REAL TIMING: xenon
+# builds and peaks 60 times faster than in a real plant, so it shows within
+# a 15-minute shift. See the reference core for the equations.
+const XENON_TIME_SCALE := 60
+const XE_SCALE := 1000000000000
+const XE_RATE_DEN := 1000000000
+const XE_LAMBDA_I := 29306
+const XE_LAMBDA_X := 21066
+const XE_MAX_SPLIT := 4096
+const XE_BURN := 79500
+const XE_F_I := 953
+const XE_F_X := 47
+const XE_WORTH_UPCM := 2700000000
+# i <= 1e6, x <= 100: keeps n * (rho - beta) under 1e36 at the n limit.
+const XE_I_LIMIT := 1000000000000000000
+const XE_X_LIMIT := 100000000000000
+const _XE_A_I := XENON_TIME_SCALE * XE_LAMBDA_I
+const _XE_A_X := XENON_TIME_SCALE * XE_LAMBDA_X
+const _XE_A_B := XENON_TIME_SCALE * XE_BURN
+const _XE_A_XB := XENON_TIME_SCALE * (XE_LAMBDA_X + XE_BURN)
+
 const N_LIMIT_W_TEXT := "100000000000000000000000"
 const C_LIMIT_W_TEXT := "5000000000000000000000000"
 const T_LIMIT_W_TEXT := "100000000000000000"
@@ -66,6 +89,11 @@ var reactivity_pcm: Dictionary = {}
 var last_step_bits := 0
 var last_substeps := 0
 var range_limited := false
+var iodine := 0
+var xenon := 0
+## false freezes iodine and xenon at zero, for tests of the kinetics alone;
+## mirrors ReactorPhysics(model_xenon=...) in the reference.
+var model_xenon := true
 
 var _y: Array = []
 var _rod_a := 0
@@ -93,6 +121,8 @@ func reset() -> void:
 	stored.resize(10)
 	rem.resize(10)
 	_store(y)
+	iodine = 0
+	xenon = 0
 	reactivity_pcm = ExactMath.rat(0, 1)
 	last_substeps = 0
 	range_limited = false
@@ -218,10 +248,102 @@ static func _wide_to_small(a: Array) -> int:
 ## Replace the integrator state (ten stored values and ten remainders). For
 ## conformance traces that start the core where a normal run cannot reach
 ## quickly; mirrors ReactorPhysics.load_state in the reference.
-func load_state(new_stored: Array, new_rem: Array) -> void:
+func load_state(new_stored: Array, new_rem: Array, new_iodine = null, new_xenon = null) -> void:
 	for i in range(10):
 		stored[i] = int(new_stored[i])
 		rem[i] = int(new_rem[i])
+	if new_iodine != null:
+		iodine = int(new_iodine)
+	if new_xenon != null:
+		xenon = int(new_xenon)
+
+
+# ---- xenon-135 -----------------------------------------------------------
+
+static func _xe_derivs(i: Array, x: Array, n12: Array) -> Array:
+	var di := ExactMath.w_mul_div(ExactMath.w_sub(n12, i), _XE_A_I, XE_RATE_DEN)
+	var burn := ExactMath.w_mul_div(n12, x, XE_SCALE)
+	var src := ExactMath.w_add(ExactMath.w_mul_int(n12, XE_F_X), ExactMath.w_mul_int(i, XE_F_I))
+	var dx := ExactMath.w_mul_div(src, _XE_A_XB, 1000 * XE_RATE_DEN)
+	dx = ExactMath.w_sub(dx, ExactMath.w_mul_div(x, _XE_A_X, XE_RATE_DEN))
+	dx = ExactMath.w_sub(dx, ExactMath.w_mul_div(burn, _XE_A_B, XE_RATE_DEN))
+	return [di, dx]
+
+
+var _xe_held := false
+
+
+## Floors at 0 and holds at limit; sets _xe_held when it holds.
+func _xe_clip(v: Array, limit: int, note_held: bool) -> Array:
+	if ExactMath.w_cmp_signed(v, ExactMath.w_zero()) < 0:
+		return ExactMath.w_zero()
+	var lim := ExactMath.w_from_int(limit)
+	if ExactMath.w_cmp_signed(v, lim) > 0:
+		if note_held:
+			_xe_held = true
+		return lim
+	return v
+
+
+static func _xe_n12(n_w: Array) -> Array:
+	if ExactMath.w_cmp_signed(n_w, ExactMath.w_zero()) < 0:
+		return ExactMath.w_zero()
+	return ExactMath.w_round_half_up(n_w, ExactMath.w_from_int(NW / XE_SCALE))
+
+
+## Advances iodine and xenon by h_num/h_den seconds (Heun), with the flux at
+## the start (n0_w) and the end (n1_w). Mirrors xenon_step in the reference.
+func _xenon_step(n0_w: Array, n1_w: Array, h_num: int, h_den: int) -> void:
+	var n0 := _xe_n12(n0_w)
+	var n1 := _xe_n12(n1_w)
+	var k := xenon_split_count(n0, n1, h_num, h_den)
+	var dn := ExactMath.w_sub(n1, n0)
+	for j in range(k):
+		var na := ExactMath.w_add(n0, ExactMath.w_mul_div(dn, j, k))
+		var nb := ExactMath.w_add(n0, ExactMath.w_mul_div(dn, j + 1, k))
+		_xenon_heun(na, nb, h_num, h_den * k)
+
+
+## Equal Heun steps that keep h * (fastest rate) <= 1/10; 1 in normal play.
+## Mirrors xenon_split_count in the reference.
+static func xenon_split_count(n0: Array, n1: Array, h_num: int, h_den: int) -> int:
+	var n_max: Array = n1 if ExactMath.w_cmp_signed(n1, n0) > 0 else n0
+	var num := ExactMath.w_add(
+			ExactMath.w_mul_int(ExactMath.w_from_int((_XE_A_I + _XE_A_X) * 10 * h_num), XE_SCALE),
+			ExactMath.w_mul_int(n_max, _XE_A_B * 10 * h_num))
+	var den := ExactMath.w_mul_int(ExactMath.w_from_int(h_den * XE_RATE_DEN), XE_SCALE)
+	var q: Array = ExactMath.w_divmod(ExactMath.w_sub(ExactMath.w_add(num, den), ExactMath.w_from_int(1)), den)
+	var cap := ExactMath.w_from_int(XE_MAX_SPLIT)
+	var k_w: Array = q[0]
+	if ExactMath.w_cmp_signed(k_w, cap) > 0:
+		return XE_MAX_SPLIT
+	return maxi(1, ExactMath.w_to_int(k_w))
+
+
+func _xenon_heun(n0: Array, n1: Array, h_num: int, h_den: int) -> void:
+	var i0 := ExactMath.w_from_int(iodine)
+	var x0 := ExactMath.w_from_int(xenon)
+	var k1 := _xe_derivs(i0, x0, n0)
+	var ip := _xe_clip(ExactMath.w_add(i0, ExactMath.w_mul_div(k1[0], h_num, h_den)), XE_I_LIMIT, false)
+	var xp := _xe_clip(ExactMath.w_add(x0, ExactMath.w_mul_div(k1[1], h_num, h_den)), XE_X_LIMIT, false)
+	var k2 := _xe_derivs(ip, xp, n1)
+	var i1 := _xe_clip(ExactMath.w_add(i0, ExactMath.w_mul_div(ExactMath.w_add(k1[0], k2[0]), h_num, 2 * h_den)), XE_I_LIMIT, true)
+	var x1 := _xe_clip(ExactMath.w_add(x0, ExactMath.w_mul_div(ExactMath.w_add(k1[1], k2[1]), h_num, 2 * h_den)), XE_X_LIMIT, true)
+	iodine = ExactMath.w_to_int(i1)
+	xenon = ExactMath.w_to_int(x1)
+
+
+static func xenon_worth_upcm(x: int) -> int:
+	return -ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(XE_WORTH_UPCM), x, XE_SCALE))
+
+
+## The core's own xenon-135 reactivity in pcm (zero or negative).
+func xenon_worth_pcm_exact() -> Dictionary:
+	return ExactMath.rat(xenon_worth_upcm(xenon), PCM_U)
+
+
+func xenon_worth_pcm() -> float:
+	return ExactMath.rat_to_boundary_float(xenon_worth_pcm_exact())
 
 
 func n_exact() -> Dictionary:
@@ -525,7 +647,9 @@ func step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay_pct) -> Dicti
 	_rod_b = as_micro(rod_b)
 	_flow = as_micro(flow_frac)
 	_load = as_micro(load_frac)
-	_xenon = as_upcm(xenon_pcm)
+	# xenon_pcm is extra reactivity from the rules (zero unless a mod sets
+	# it); the core's own xenon-135 is added per substep.
+	var extra_upcm := as_upcm(xenon_pcm)
 	_decay = as_micro(decay_pct)
 	var ratio := _dt_ratio(dt)
 	var count := substep_count(ratio[0], ratio[1])
@@ -538,8 +662,16 @@ func step(dt, rod_a, rod_b, flow_frac, load_frac, xenon_pcm, decay_pct) -> Dicti
 	if not _in_range(y):
 		_hold_at_limits(y)
 		_held_in_step = true
+	_xe_held = false
 	for _i in range(count):
+		_xenon = extra_upcm + xenon_worth_upcm(xenon)
+		var n0: Array = y[0]
 		y = _integrate(y, h[0], h[1], MAX_SPLIT_FACTOR)
+		if model_xenon:
+			_xenon_step(n0, y[0], h[0], h[1])
+	if _xe_held:
+		_held_in_step = true
+	_xenon = extra_upcm + xenon_worth_upcm(xenon)
 	last_substeps = _substeps_in_step
 	if _held_in_step:
 		range_limited = true

@@ -171,7 +171,6 @@ func _setup_key_legend() -> void:
 		# plant -- paired on one row each, since the panel holds 7 rows.
 		["2 / 5", "TURBINE RUNBACK / TRIP", ReactorTheme.AMBER],
 		["3 / 6", "FEEDWATER 1 PUMP / ALL", ReactorTheme.CYAN],
-		["4", "XENON POISONING", ReactorTheme.CYAN],
 		["0", "CLEAR ACTIVE FAULT", ReactorTheme.GREEN],
 		["E / D", "COOLANT FLOW +/-", ReactorTheme.BLUE],
 		["T / G", "TURBINE LOAD +/-", ReactorTheme.MAGENTA],
@@ -368,9 +367,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif _pressed(event, "force_feedwater_failure", KEY_3):
 		_force_fault("feedwater_failure")
-		get_viewport().set_input_as_handled()
-	elif _pressed(event, "force_xenon_poisoning", KEY_4):
-		_force_fault("xenon_poisoning")
 		get_viewport().set_input_as_handled()
 	elif _pressed(event, "force_turbine_trip", KEY_5):
 		_force_fault("turbine_trip")

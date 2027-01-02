@@ -241,8 +241,6 @@ useful mods are a one-line change in here.
 | `scram_cooldown_s` | `600.0` | Seconds after a SCRAM before rod drives are restored and the trip can be reset. |
 | `fault_first_min_s` / `fault_first_max_s` | `45.0` / `90.0` | Range for when the *first* random fault of a run can strike. |
 | `fault_gap_min_s` / `fault_gap_max_s` | `45.0` / `90.0` | Range for the gap between one fault clearing and the next one being rolled. |
-| `xenon_max_pcm` | `400.0` | Maximum magnitude (in pcm — percent-milli-rho, the standard reactivity unit) of xenon poisoning. |
-| `xenon_ramp_s` | `60.0` | Seconds for xenon poisoning to ramp fully in, or to decay fully out. |
 | `auto_rod_control` | `0.0` | `0` = manual (default). Set to `1` to enable the optional autopilot. |
 | `auto_target_power_pct` | `100.0` | The power level the autopilot tries to hold, if enabled. |
 | `auto_rod_gain` | `0.010` | How aggressively the autopilot corrects — higher reacts faster but can overshoot. |
@@ -274,20 +272,23 @@ effects {
     flow_frac       = 1.0
     load_frac       = 1.0
     stuck_bank      = ""
-    xenon_pcm       = 0.0   persistent
+    xenon_pcm       = 0.0
     stuck_bank_pick = "A"   persistent
 }
 ```
 
 These are the **only four physical levers** a fault (or a rule) can
 actually pull: coolant flow fraction, electrical load fraction, which
-rod bank (if any) is seized, and the xenon poisoning level. Every
+rod bank (if any) is seized, and `xenon_pcm`, extra reactivity in pcm
+(percent-milli-rho, the standard reactivity unit) added on top of the
+core's own xenon-135. The core models xenon-135 itself (it builds up at
+power and peaks after a trip); rules can read its worth as the input
+`xenon_worth_pcm`, but only add to it through `xenon_pcm`. Every
 non-`persistent` value here snaps back to its default at the start of
 every tick — that's the mechanism that makes a fault clearing actually
 *stop* affecting the plant, with no cleanup code required anywhere.
-`persistent` values (like `xenon_pcm`) keep whatever they were last set
-to, because xenon doesn't vanish the instant a fault clears — it decays
-over time, which is handled by a `rule` further down (see below).
+`persistent` values (like `stuck_bank_pick`) keep whatever they were last
+set to.
 
 **This is the important limitation to understand before writing a new
 fault:** if you invent a new effect name that isn't one of these four
@@ -346,8 +347,7 @@ The existing rules fall into five groups, in priority order:
 `protection_trip` coincidence rule, priority 290–300), **end of run** (meltdown/victory,
 priority ~195–200), **alarms** (priority 125–160), **operating state**
 (the STARTUP/STEADY/SCRAM/etc. state machine, priority 50–60), and
-**housekeeping** (xenon decay and the optional autopilot, priority
-10–20). Read `reactor_rules.nova` top to bottom — it's organized in
+**housekeeping** (the optional autopilot, priority 10). Read `reactor_rules.nova` top to bottom — it's organized in
 exactly this order with section-header comments, and it's short enough
 (about 300 lines) to read in full in a few minutes.
 
@@ -379,10 +379,9 @@ The six faults shipped with the game:
 |---|---|---|---|
 | `turbine_runback` | 1.0 | 120s | `load_frac = 0.5` — the turbine takes half its load. No trip on its own; ride it out. |
 | `feedwater_failure` | 1.0 | 45s | `flow_frac = 0.75` — one of four pumps lost. No trip on its own; ride it out. |
-| `turbine_trip` | 0.05 | 120s | `load_frac = 0.0` — the turbine stops accepting steam. Rare; trips the plant at once above 10 % power. |
-| `feedwater_total_loss` | 0.05 | 45s | `flow_frac = 0.3` — coolant flow drops to 30%. Rare; trips the plant at once above 10 % power. |
+| `turbine_trip` | 0.0375 | 120s | `load_frac = 0.0` — the turbine stops accepting steam. Rare; trips the plant at once above 10 % power. |
+| `feedwater_total_loss` | 0.0375 | 45s | `flow_frac = 0.3` — coolant flow drops to 30%. Rare; trips the plant at once above 10 % power. |
 | `rod_stuck` | 1.0 | 35s | `stuck_bank = "A"` or `"B"` (picked once, on entry) — that bank's drive seizes and won't move. |
-| `xenon_poisoning` | 1.0 | 60s | Ramps `xenon_pcm` down toward `-xenon_max_pcm` over `xenon_ramp_s` seconds. |
 
 At any moment, **at most one fault is active.** The engine picks by
 `weight` (higher = more likely relative to the others; a fault with
@@ -453,7 +452,7 @@ to re-inject the fault on every single tick after the five-minute mark.
 
 **The `clear_fault()` before it matters more than it looks.** At most
 one fault can be active at a time, and `inject_fault()` **silently does
-nothing if a fault is already active** — including one of the four
+nothing if a fault is already active** — including one of the
 default faults the random scheduler happened to pick right before your
 5-minute mark. Without clearing first, your scripted coolant leak would
 sometimes just... not happen, with no error anywhere, depending on
@@ -505,8 +504,7 @@ this whole guide.
 
 **Fully moddable via `reactor_rules.nova`:** how tightly the *protection
 system* watches those fixed physics — the trip setpoints, alarm
-thresholds, meltdown margins, fault timing and severity, and xenon
-behavior. That's actually most of what makes different real-world
+thresholds, meltdown margins, and fault timing and severity. That's actually most of what makes different real-world
 reactor eras *feel* different to operate, since a huge part of the
 Chernobyl story, specifically, is a protection and operating culture
 failure layered on top of physics — not something this simulator needs
@@ -540,7 +538,6 @@ params {
     trip_fuel_temp_c   = 2200.0  # runs hotter before the trip even engages
     warn_flux_pct       = 122.0  # the caution and the trip are close together
     meltdown_sustain_s = 2.5     # very little grace once you're over temp
-    xenon_max_pcm      = 600.0   # bigger xenon swings to manage
     fault_gap_min_s    = 30.0
     fault_gap_max_s    = 60.0    # faults come faster
 }
@@ -597,41 +594,25 @@ simulator's physics model doesn't implement — see
 for exactly why, and don't build a mod that promises either one, since
 it can't actually be made true from a `.nova` file. What *is* faithfully
 modeled, and what this scenario leans on instead, is a real Chernobyl
-mechanism: **the xenon well.** Reduce power, xenon poisons the core,
-you withdraw more rod to compensate, and if the poisoning then clears
-(or you're forced to trip) with that rod margin still out, you get a
-sharp, dangerous reactivity swing you didn't plan for. Combine that
-with RBMK-style loose protection margins. **Find the existing
-`xenon_poisoning` fault already in the file and edit it in place** —
-don't paste a second `fault xenon_poisoning { ... }` block anywhere
-else in the file. NovaLang doesn't merge or override a repeated fault
-name; a second declaration would just sit alongside the first as a
-separate entry in the random rotation, doubling up on that name in a
-confusing way instead of replacing it. One name, one declaration,
-edited where it already lives:
+mechanism: **the xenon well.** Reduce power, xenon-135 keeps building
+from the iodine already in the core, you withdraw more rod to compensate,
+and if the xenon then burns off as power comes back, with that rod margin
+still out, you get a sharp reactivity swing you didn't plan for. The core
+now models xenon-135 itself (60 times faster than real, so it shows within
+a shift), so the well is already there; this scenario only takes away the
+protection margin around it:
 
 ```nova
 params {
     trip_flux_pct      = 140.0
     warn_flux_pct       = 122.0
     meltdown_sustain_s = 2.5
-    xenon_max_pcm      = 700.0    # a much deeper xenon well to manage
-    xenon_ramp_s       = 45.0     # and it ramps in and clears faster
-}
-
-# Edit the fault below in place -- it's already in reactor_rules.nova,
-# just change the weight from 1.0 to 3.0:
-fault xenon_poisoning weight 3.0 duration 90.0 label "XENON TRANSIENT" {
-    set xenon_pcm = 0.0 - xenon_max_pcm * ramp(fault_elapsed / xenon_ramp_s)
 }
 ```
 
-Raising `xenon_poisoning`'s own `weight` relative to the other three
-(left untouched) makes the xenon well the *defining* danger of the
-scenario instead of one hazard among four, which is the honest way to
-capture "operate through a xenon transient with almost no protection
-margin" without asserting a reactivity coefficient this engine doesn't
-have.
+Then play it the way the 1986 crew did: run at power for a few minutes,
+drop to low power and let the xenon build, then pull rods to bring it back
+up. The **XENON WORTH** readout shows the well as it deepens.
 
 ### Fukushima Scenario
 
@@ -700,11 +681,11 @@ pushing back, unless the player finds another way to manage it.
 
 **Intermediate — add a brand-new fault:**
 
-1. Pick a name, a weight relative to the existing four (weight `1.0` is
+1. Pick a name, a weight relative to the existing ones (weight `1.0` is
    "about as common as the others"), a duration, and a label.
 2. Decide what it does using only `flow_frac`, `load_frac`,
-   `stuck_bank`, and `xenon_pcm` — for example, a brief negative xenon
-   shift representing a sensor glitch:
+   `stuck_bank`, and `xenon_pcm` — for example, a brief negative
+   reactivity shift representing a sensor glitch:
 
    ```nova
    fault sensor_glitch weight 1.0 duration 15.0 label "FLUX SENSOR GLITCH" {
@@ -713,21 +694,20 @@ pushing back, unless the player finds another way to manage it.
    ```
 
    **Important gotcha:** a fault's body runs **every tick** for its
-   whole `duration`, not once on entry. `set xenon_pcm = -20.0` is safe
-   because it assigns the same fixed value every tick — but
-   `set xenon_pcm = xenon_pcm - 20.0` would be a real bug: at 20 ticks
-   per second, that "small nudge" would actually subtract 20 pcm
-   *twenty times a second* for the whole duration, draining thousands of
-   pcm in a few seconds. If you want an effect that changes smoothly
-   over a fault's lifetime, do what the built-in `xenon_poisoning` fault
-   does and compute an absolute value from `fault_elapsed` (seconds
-   since the fault started), e.g. `set xenon_pcm = -20.0 * ramp(fault_elapsed / 5.0)`
-   to ramp in over 5 seconds — never accumulate onto the variable's own
-   current value.
+   whole `duration`, not once on entry. The four effects snap back to
+   their defaults at the top of every tick, so `set xenon_pcm = -20.0`
+   holds a steady -20 pcm while the fault runs and lets go the moment it
+   clears. A `persistent` value is different: it keeps last tick's value,
+   so `set my_value = my_value - 20.0` on one would subtract 20 *twenty
+   times a second* for the whole duration. If you want an effect that
+   changes smoothly over a fault's lifetime, compute an absolute value
+   from `fault_elapsed` (seconds since the fault started), e.g.
+   `set xenon_pcm = -20.0 * ramp(fault_elapsed / 5.0)` to ramp in over 5
+   seconds, rather than accumulating onto a value's own current value.
 3. Save it into `reactor_rules.nova` anywhere among the other `fault`
    blocks — order doesn't matter.
-4. Relaunch. It's now in the random rotation alongside the original
-   four, at its stated weight.
+4. Relaunch. It's now in the random rotation alongside the built-in
+   faults, at its stated weight.
 
 **Advanced — a scripted, multi-stage scenario director:**
 
@@ -784,11 +764,11 @@ even its internal logic — a few specific traps:
   alarm never fires before the trip does — harmless, but pointless.
 - `meltdown_sustain_s = 0.0` means the instant fuel temperature crosses
   `meltdown_temp_c`, the core is gone with no reaction time at all.
-- `xenon_max_pcm` in the thousands can produce reactivity swings large
-  enough that the reactor becomes uncontrollable by rod position alone
-  — check `godot/scripts/reactor_physics.gd`'s `ROD_W_MIN_PCM`/
-  `ROD_W_MAX_PCM` (-3000 to +6000 pcm) for a sense of scale if you want
-  xenon to matter without completely dominating rod authority.
+- A fault that sets `xenon_pcm` in the thousands can produce reactivity
+  swings large enough that the reactor becomes uncontrollable by rod
+  position alone — each bank is worth -3000 to +6000 pcm, and the core's
+  own xenon already takes up to about 2,700 pcm at power and twice that
+  after a trip.
 - A fault `duration` of `0.0` will log "ALARM:" and "CLEARED" back to
   back on the very next tick — probably not what you meant; use a small
   positive number if you want something nearly instantaneous.
