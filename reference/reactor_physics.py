@@ -237,9 +237,14 @@ def coolant_state(te_w: int):
         return te_w, 0, p_umpa
     if excess >= BOIL_LATENT_W:
         return te_w - BOIL_LATENT_W, VOID_U, p_umpa
-    den = (STEAM_DENSITY_RATIO_DEN * excess
-           + STEAM_DENSITY_RATIO_NUM * (BOIL_LATENT_W - excess))
-    void = mul_div(excess, STEAM_DENSITY_RATIO_DEN * VOID_U, den)
+    # Void from the excess at 1e-6 C (floored), so the divisor stays under
+    # 1.4e10: GDScript's wide division is only exact for divisors below
+    # about 1.4e14.
+    ex = excess // 1000000
+    lat = BOIL_LATENT_W // 1000000
+    den = (STEAM_DENSITY_RATIO_DEN * ex
+           + STEAM_DENSITY_RATIO_NUM * (lat - ex))
+    void = mul_div(ex, STEAM_DENSITY_RATIO_DEN * VOID_U, den)
     return sat, void, p_umpa
 
 

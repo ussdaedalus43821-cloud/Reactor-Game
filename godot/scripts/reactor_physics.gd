@@ -262,8 +262,11 @@ static func coolant_state(te_w: Array) -> Array:
 		return [te_w, 0, p]
 	if ExactMath.w_cmp_signed(excess, ExactMath.w_from_int(BOIL_LATENT_W)) >= 0:
 		return [ExactMath.w_sub(te_w, ExactMath.w_from_int(BOIL_LATENT_W)), VOID_U, p]
-	var ex := ExactMath.w_to_int(excess)
-	var den := STEAM_DENSITY_RATIO_DEN * ex + STEAM_DENSITY_RATIO_NUM * (BOIL_LATENT_W - ex)
+	# Void from the excess at 1e-6 C, so the divisor stays under 1.4e10
+	# (w_divmod is only exact for divisors below about 1.4e14).
+	var ex := ExactMath.w_to_int(excess) / 1000000
+	var lat := BOIL_LATENT_W / 1000000
+	var den := STEAM_DENSITY_RATIO_DEN * ex + STEAM_DENSITY_RATIO_NUM * (lat - ex)
 	var void_u := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(ex),
 			STEAM_DENSITY_RATIO_DEN * VOID_U, den))
 	return [ExactMath.w_from_int(sat), void_u, p]

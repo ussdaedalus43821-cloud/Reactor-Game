@@ -10,6 +10,7 @@ implementation, and parity_check.gd, which replays them in Godot.
 """
 
 import json
+import re
 import math
 import os
 import random
@@ -772,6 +773,29 @@ class TestPhysics(unittest.TestCase):
         i, x, held = phys.xenon_step(phys.XE_SCALE, phys.XE_SCALE, n_w, n_w, 1, 20)
         self.assertFalse(held)
         self.assertAlmostEqual(x / phys.XE_SCALE, 0.14623, delta=0.002)
+
+    def test_every_golden_frame_carries_every_field_godot_compares(self):
+        # parity_check.gd compares these keys on every reactor and fault
+        # frame; a frame without one raises a script error there instead of
+        # a clean failure (PR 13 and PR 15 each missed one in one builder).
+        import json
+        path = os.path.join(os.path.dirname(host.__file__), "..", "godot",
+                            "scripts", "nova", "conformance.json")
+        gd = os.path.join(os.path.dirname(host.__file__), "..", "godot",
+                          "scripts", "nova", "parity_check.gd")
+        with open(gd, encoding="utf-8") as fh:
+            text = fh.read()
+        start = text.index("func _compare_frame(")
+        block = text[start:text.index("]:", start)]
+        keys = set(re.findall(r'"([a-z_]+)"', block))
+        self.assertIn("void_pct", keys)
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        traces = [doc["reactor_trace"]] + doc["fault_traces"]
+        for trace in traces:
+            for frame in trace["frames"]:
+                missing = keys - set(frame)
+                self.assertFalse(missing, "frame %s lacks %s" % (frame["i"], missing))
 
     def test_check_shifts_excuses_only_a_trip_caused_by_a_full_loss(self):
         import importlib.util
