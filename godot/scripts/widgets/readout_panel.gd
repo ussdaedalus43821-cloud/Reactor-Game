@@ -4,7 +4,8 @@ extends Control
 ## Secondary instrumentation: the numbers that explain *why* the dials are
 ## doing what they are doing.
 ##
-## Coolant flow and turbine load show which fault is biting; xenon worth
+## Coolant flow and turbine load show which fault is biting; coolant void
+## shows the core boiling; xenon worth
 ## and decay heat explain reactivity the rods do not account for; the two
 ## rod positions show the drives actually catching up to their commands.
 
@@ -25,11 +26,14 @@ func apply_state(state: Dictionary) -> void:
 	var flow := float(state.get("flow_frac", 1.0))
 	var load_frac := float(state.get("load_frac", 1.0))
 	var xenon := float(state.get("xenon_pcm", 0.0))
+	var void_pct := float(state.get("void_pct", 0.0))
 	set_rows([
 		["MODERATOR", "%7.1f C" % float(state.get("mod_temp_c", 0.0)),
 			ReactorTheme.temp_color(float(state.get("mod_temp_c", 0.0)))],
 		["LOOP OUTLET", "%7.1f C" % float(state.get("out_temp_c", 0.0)),
 			ReactorTheme.TEXT],
+		["COOLANT VOID", "%6.1f %%" % void_pct,
+			ReactorTheme.TEXT_DIM if void_pct < 0.05 else ReactorTheme.RED],
 		["COOLANT FLOW", "%6.0f %%" % (flow * 100.0),
 			ReactorTheme.GREEN if flow > 0.9 else ReactorTheme.RED],
 		["TURBINE LOAD", "%6.0f %%" % (load_frac * 100.0),

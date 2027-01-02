@@ -131,19 +131,18 @@ func _setup_dials() -> void:
 	temp_dial.label_text = "FUEL TEMP"
 	temp_dial.unit_text = "C"
 	temp_dial.min_value = 0.0
-	# 550/650/800/1500 (warn/overheat/trip/dial max) mirror
-	# reactor_rules.nova's own rescaled setpoints -- see that file's
-	# comment on why 1200/1500/1800/3000 sat far hotter than this plant's
-	# heat-transfer constants let it actually reach.
+	# 800/900/1000/1500 (warn/overheat/trip/dial max) mirror
+	# reactor_rules.nova's own setpoints, set around a real PWR's fuel
+	# (about 620 C at 100 % power) -- see that file's comment.
 	temp_dial.max_value = 1500.0
 	temp_dial.decimals = 0
 	temp_dial.major_ticks = 6
 	temp_dial.dial_color = ReactorTheme.AMBER
 	temp_dial.set_zones([
-		[0.0, 550.0, Color(ReactorTheme.GREEN, 0.55)],
-		[550.0, 650.0, Color(ReactorTheme.YELLOW, 0.55)],
-		[650.0, 800.0, Color(ReactorTheme.AMBER, 0.6)],
-		[800.0, 1500.0, Color(ReactorTheme.RED, 0.7)],
+		[0.0, 800.0, Color(ReactorTheme.GREEN, 0.55)],
+		[800.0, 900.0, Color(ReactorTheme.YELLOW, 0.55)],
+		[900.0, 1000.0, Color(ReactorTheme.AMBER, 0.6)],
+		[1000.0, 1500.0, Color(ReactorTheme.RED, 0.7)],
 	])
 
 	pressure_dial.label_text = "PRIMARY PRESSURE"
@@ -154,9 +153,9 @@ func _setup_dials() -> void:
 	pressure_dial.major_ticks = 6
 	pressure_dial.dial_color = ReactorTheme.GREEN
 	pressure_dial.set_zones([
-		[10.0, 17.5, Color(ReactorTheme.GREEN, 0.55)],
-		[17.5, 18.5, Color(ReactorTheme.AMBER, 0.6)],
-		[18.5, 22.0, Color(ReactorTheme.RED, 0.7)],
+		[10.0, 16.2, Color(ReactorTheme.GREEN, 0.55)],
+		[16.2, 16.6, Color(ReactorTheme.AMBER, 0.6)],
+		[16.6, 22.0, Color(ReactorTheme.RED, 0.7)],
 	])
 
 

@@ -200,7 +200,7 @@ reactor trace and diffs output, host calls, error text and plant state.
 ## Physics
 
 Six delayed-neutron groups (U-235 thermal) coupled to a two-node lumped
-thermal model plus a lagging loop outlet, integrated as one 10-element
+thermal model (fuel and core coolant) plus a lagging hot leg, integrated as one 10-element
 state vector by classical fourth-order Runge-Kutta at a fixed 0.05 s step.
 Euler appears nowhere; `test_rk4_is_fourth_order` halves the step and
 asserts the error drops by more than 8x, which a first-order method cannot
@@ -236,10 +236,15 @@ power and 256 with the rods in, much too slow for the GDScript core. 0.001 s
 (50 times the real value) costs nothing at power and 4 to 6 substeps while
 the rods are in during normal play (more in accidents, see above). `test_post_scram_power_tracks_the_real_generation_time`
 measures what that costs in realism for a trip from steady operation (a
-60 s ramp to 72 %, held to 120 s): power 1, 5, 10 and 30 s after the trip
-stays within 3 % of a core run at the real value (0.4 to 2.4 % measured,
-under 0.5 % once the plant has settled). The earlier stand-in, 0.01 s, was
-more than 10 % off there. Genesis found trips from hot held power (914 and
+60 s ramp to 72 %, held to 300 s so the slower, real-temperature coolant
+has settled): power 1, 5, 10 and 30 s after the trip, as a fraction of the
+power just before it, stays within 3 % of a core run at the real value
+(0.1 to 0.5 % measured for the kinetics alone, 0.2 to 1.3 % with xenon).
+The raw flux differs more with xenon, about 6 %, because the startup
+excursion is far sharper at the real value (about 1,700 % peak against
+235 %) and leaves a little more xenon behind: the fast-rod-pull
+limitation below. The earlier stand-in, 0.01 s, is 6.5 % off 1 s after
+the trip. Genesis found trips from hot held power (914 and
 1661 °C) within 0.33 %.
 
 **Known limitation: fast rod pulls.** The 3 % figure is for trips from
@@ -266,6 +271,38 @@ integer fifth root, worked out once per second of shutdown and joined by
 straight lines in between, so it is the same in both languages. The old
 model, 7 % falling with a 130 s time constant, was gone (0.07 %) after ten
 minutes.
+
+**Thermal model and boiling.** The thermal model is calibrated to a
+four-loop PWR at 100 % power: cold leg 292 °C, core coolant average
+308.5 °C, hot leg 325 °C, average fuel 620 °C, 15.5 MPa. Fuel to coolant
+is `0.321 · flow · (Tf − Tm)` and coolant to the steam generators
+`6.06 · load · flow · (Tm − 292)`, in % of rated power; the heat
+capacities give the fuel a time constant of about 6 s and the coolant
+about 10 s. The pressurizer holds 15.5 MPa at 308.5 °C, rising 0.05 MPa
+per degree as the coolant swells, up to the safety valves at 17.2 MPa.
+The cold start is hot standby, 292 °C.
+
+`y[8]` is the coolant's energy, written as the temperature it would have
+if it were all liquid. Below the saturation temperature at the current
+pressure (IAPWS steam tables at 0.1 MPa and every whole MPa up to 22,
+joined by straight lines) that is its temperature. Above it, the coolant
+stays at saturation and the rest is steam: quality
+`x = (T_e − T_sat) / 140 °C` (latent heat over specific heat near 16 MPa)
+and, in the homogeneous model at a steam-to-water density ratio of 0.17,
+void `x / (x + 0.17 · (1 − x))`. Steam is −12,000 pcm at full void
+(about −120 pcm per % void, a PWR's negative void coefficient), and cuts
+the fuel's heat transfer to 10 % at full void (departure from nucleate
+boiling). In normal play and through the common faults nothing boils;
+losing the heat sink at power without a SCRAM drives the pressure to
+17.2 MPa and the coolant to boiling at about 353 °C, and the steam shuts
+the reactor down. The stability test adds a third check for the
+n → fuel → steam → reactivity loop, `h³ · 1.3 · n ≤ 1`, which only
+splits steps above about 6,000 % flux. `core_traces` pin a boiling run in
+both languages.
+
+The rules' setpoints are set around these temperatures: fuel warning
+800 °C, overheat 900 °C, trip 1000 °C, meltdown 1200 °C (close to the
+2,200 °F cladding limit); pressure warning 16.2 MPa and trip 16.6 MPa.
 
 **Xenon-135** is modelled in the core, not in the rules. Iodine-135 comes
 from fission (95.3 % of the xenon arrives this way) and decays to xenon

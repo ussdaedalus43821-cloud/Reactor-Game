@@ -164,7 +164,17 @@ get away from you.
   Xenon here builds 60 times faster than in a real plant, so that it shows
   within a 15-minute shift; the amounts are the real ones.
 
-Hold fuel temperature under 2800 °C for 15:00 and you survive the shift.
+* **Real PWR temperatures and boiling.** At full power the core coolant
+  averages about 308 °C (587 °F), the hot leg about 325 °C (617 °F) and the
+  fuel about 620 °C (1,150 °F), at 15.5 MPa. Lose the heat sink without a
+  SCRAM and the coolant heats until the safety valves hold the pressure at
+  17.2 MPa, then boils at about 353 °C (668 °F). **COOLANT VOID** shows the
+  steam. Steam shuts the chain reaction down (the void coefficient is
+  negative, as in a real PWR), but it also stops cooling the fuel, so decay
+  heat can still overheat it.
+
+Hold fuel temperature under 1200 °C (2,192 °F, close to a real core's
+2,200 °F cladding limit) for 15:00 and you survive the shift.
 Let it sit above that for five continuous seconds and the core disassembles.
 
 ## Layout
