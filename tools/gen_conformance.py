@@ -183,6 +183,8 @@ def reactor_trace(steps: int = 900) -> dict:
                 "flux_pct": snap["flux_pct_text"],
                 "fuel_temp_c": snap["fuel_temp_c_text"],
                 "pressure_mpa": snap["pressure_mpa_text"],
+        "void_pct": snap["void_pct_text"],
+                "void_pct": snap["void_pct_text"],
                 "reactivity_pcm": snap["reactivity_pcm_text"],
                 "xenon_pcm": snap["xenon_pcm_text"],
                 "rod_a": snap["rod_a_text"],
@@ -264,6 +266,10 @@ CORE_TRACES = (
     # (rods in), where xenon rises toward its peak.
     ("xenon_buildup_dt5", "5", "72", "1", "1", 40, None),
     ("xenon_after_trip", "5", "0", "1", "1", 40, (1, 300, "equilibrium")),
+    # Boiling: a plant brought up with no heat sink (turbine load 0) in 5 s
+    # steps, so the coolant heats to saturation at the safety-valve
+    # pressure and boils.
+    ("boiling_no_heat_sink_dt5", "5", "72", "1", "0", 40, None),
     # Iodine and xenon held at their limit at very high flux.
     ("xenon_range_backstop", "0.05", "100", "0", "0", 1,
      (100000, 99000, "limit")),

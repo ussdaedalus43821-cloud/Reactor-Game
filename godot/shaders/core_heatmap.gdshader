@@ -10,7 +10,7 @@ render_mode blend_mix, unshaded;
 //     T(i,j) = T_ref + (T_fuel - T_ref) * (1 - amp + amp * cos(r * PI/2))
 // with r the normalised radius from the (tilted) flux centroid.
 
-uniform float fuel_temp_c = 270.0;
+uniform float fuel_temp_c = 292.0;
 uniform float t_ref_c = 300.0;         // TF_REF_C
 uniform vec2 tilt = vec2(0.0, 0.0);    // flux centroid offset, -1..1
 uniform float amp : hint_range(0.0, 1.0) = 0.65;
@@ -20,17 +20,17 @@ uniform float meltdown : hint_range(0.0, 1.0) = 0.0;
 uniform float alarm : hint_range(0.0, 1.0) = 0.0;
 uniform float scanline_strength : hint_range(0.0, 1.0) = 0.35;
 
-// 550/800/1200 mirror reactor_rules.nova's own rescaled
+// 800/1000/1200 mirror reactor_rules.nova's own
 // warn/trip/meltdown setpoints -- see that file's comment for why (and
 // reactor_theme.gd's temp_color(), the GDScript twin of this ramp).
 const vec3 C_COLD = vec3(0.059, 0.118, 0.549);   //  300 C  deep blue
-const vec3 C_WARM = vec3(1.000, 0.843, 0.157);   //  550 C  amber
-const vec3 C_HOT  = vec3(1.000, 1.000, 1.000);   //  800 C  white
+const vec3 C_WARM = vec3(1.000, 0.843, 0.157);   //  800 C  amber
+const vec3 C_HOT  = vec3(1.000, 1.000, 1.000);   // 1000 C  white
 const vec3 C_MELT = vec3(1.000, 0.098, 0.098);   // 1200 C  red
 
 const float T_COLD = 300.0;
-const float T_WARM = 550.0;
-const float T_HOT  = 800.0;
+const float T_WARM = 800.0;
+const float T_HOT  = 1000.0;
 const float T_MELT = 1200.0;
 
 float hash(vec2 p) {

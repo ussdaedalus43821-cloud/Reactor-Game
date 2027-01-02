@@ -117,7 +117,7 @@ def check_physics() -> None:
             problems.append("physics: %s differs\n      reference %s\n"
                             "      gdscript  %s" % (name, a, b))
 
-    for name in ("BETA_I_INT", "LAMBDA_I_INT"):
+    for name in ("BETA_I_INT", "LAMBDA_I_INT", "TSAT_P_UMPA", "TSAT_MILLI_C"):
         a = _int_array(py_text, name)
         b = _int_array(gd_text, name)
         if a is None or b is None:
@@ -142,7 +142,9 @@ def check_physics() -> None:
             (n, r"^%s = (\d+)" % n, r"const %s := (\d+)" % n)
             for n in ("XENON_TIME_SCALE", "XE_SCALE", "XE_RATE_DEN",
                       "XE_LAMBDA_I", "XE_LAMBDA_X", "XE_BURN", "XE_F_I",
-                      "XE_F_X")):
+                      "XE_F_X", "BOIL_LATENT_C", "STEAM_DENSITY_RATIO_NUM",
+                      "STEAM_DENSITY_RATIO_DEN", "DNB_LOSS_NUM",
+                      "DNB_LOSS_DEN")):
         pm = re.search(py_pat, py_text, re.MULTILINE)
         gm = re.search(gd_pat, gd_text)
         if not pm or not gm:

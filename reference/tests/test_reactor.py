@@ -662,6 +662,73 @@ class TestPhysics(unittest.TestCase):
 
     # -- substeps and range limits ---------------------------------------
 
+    # -- real PWR temperatures and boiling --------------------------------
+
+    def test_full_power_runs_at_real_pwr_temperatures(self):
+        # Near 100 % power: core coolant about 308.5 C, hot leg about 325 C,
+        # fuel about 620 C, pressurizer 15.5 MPa, and no steam.
+        r = phys.ReactorPhysics(model_xenon=False)
+        for i in range(int(400 / 0.05)):
+            rods = 72.0 * min(1.0, i * 0.05 / 60.0)
+            r.step("0.05", rods, rods, 1, 1, 0, 0)
+        flux = float(r.flux_percent_exact)
+        self.assertGreater(flux, 95)
+        self.assertLess(flux, 110)
+        self.assertAlmostEqual(float(r.mod_temp_exact), 292 + flux / 6.06, delta=0.2)
+        self.assertAlmostEqual(float(r.out_temp_exact), 292 + 2 * flux / 6.06, delta=0.5)
+        self.assertAlmostEqual(float(r.fuel_temp_exact),
+                               292 + flux / 6.06 + flux / 0.321, delta=2)
+        self.assertAlmostEqual(float(r.pressure_exact), 15.5, delta=0.1)
+        self.assertEqual(r.void_percent_exact, 0)
+
+    def test_saturation_temperatures_follow_the_steam_tables(self):
+        self.assertEqual(phys.tsat_w(15000000), 342160 * 10 ** 9)
+        # 15.5 MPa, halfway between 15 and 16: 344.76 C
+        self.assertEqual(phys.tsat_w(15500000), 344760 * 10 ** 9)
+        self.assertEqual(phys.tsat_w(17200000),
+                         phys.tsat_w(17000000) + (356990 - 352290) * 10 ** 9 // 5)
+
+    def test_losing_the_heat_sink_boils_the_coolant_and_shuts_it_down(self):
+        # At power with the turbine gone and no SCRAM: the coolant heats,
+        # the pressure rises to the safety valves (17.2 MPa), the coolant
+        # reaches saturation and boils, and the steam's negative reactivity
+        # shuts the chain reaction down.
+        r = phys.ReactorPhysics(model_xenon=False)
+        for i in range(int(300 / 0.05)):
+            rods = 72.0 * min(1.0, i * 0.05 / 60.0)
+            r.step("0.05", rods, rods, 1, 1, 0, 0)
+        peak_void = 0
+        for _ in range(int(300 / 0.05)):
+            r.step("0.05", 72, 72, 1, 0, 0, 0)
+            peak_void = max(peak_void, r.void_percent_exact)
+        self.assertGreater(peak_void, 10)
+        self.assertEqual(float(r.pressure_exact), 17.2)
+        sat = phys.tsat_w(17200000)
+        self.assertEqual(r.mod_temp_exact, phys.Fraction(sat, phys.TW))
+        self.assertLess(r.flux_percent_exact, 1)
+        self.assertFalse(r.range_limited)
+
+    def test_steam_is_negative_reactivity_and_cuts_heat_transfer(self):
+        sat = phys.tsat_w(17200000)
+        tm, void, _ = phys.coolant_state(sat + 10 * phys.TW)
+        self.assertEqual(tm, sat)
+        self.assertGreater(void, 0)
+        self.assertLess(phys.void_upcm(void), 0)
+        self.assertEqual(phys.void_upcm(phys.VOID_U), -12000 * phys.PCM_U)
+        # All liquid below saturation; all steam past the latent heat.
+        self.assertEqual(phys.coolant_state(sat - phys.TW)[1], 0)
+        self.assertEqual(phys.coolant_state(sat + phys.BOIL_LATENT_W)[1], phys.VOID_U)
+
+    def test_the_common_faults_do_not_boil_the_coolant(self):
+        for flow, load in ((0.75, 1), (1, 0.5)):
+            r = phys.ReactorPhysics(model_xenon=False)
+            for i in range(int(300 / 0.05)):
+                rods = 72.0 * min(1.0, i * 0.05 / 60.0)
+                r.step("0.05", rods, rods, 1, 1, 0, 0)
+            for _ in range(int(120 / 0.05)):
+                r.step("0.05", 72, 72, flow, load, 0, 0)
+                self.assertEqual(r.void_percent_exact, 0)
+
     def test_xenon_reaches_its_equilibrium_at_full_flux(self):
         # At 100 % flux, held, iodine and xenon settle at 1 (their
         # equilibrium), worth the full 2700 pcm.
@@ -908,29 +975,40 @@ class TestPhysics(unittest.TestCase):
     def test_post_scram_power_tracks_the_real_generation_time(self):
         # LAMBDA_STAR is a stand-in (0.001 s) for the real 0.00002 s. This
         # measures the gap instead of assuming it: both cores run the same
-        # rod program, a 60 s ramp to 72 %, a hold to 120 s, then all rods
-        # in, and flux is compared 1, 5, 10 and 30 s after the trip. The
-        # stand-in stays within 3 % (measured: 0.4, 1.1, 1.6 and 2.4 %; under
-        # 0.5 % once the plant has settled for 300 s). The old 0.01 s
-        # stand-in was off by more than 10 % at 30 s.
-        def run(generation_time):
-            r = phys.ReactorPhysics(generation_time)
-            for i in range(2400):
+        # rod program, a 60 s ramp to 72 %, a hold to 300 s so the plant has
+        # settled (the coolant's time constant is about 10 s), then all rods
+        # in, and flux is compared 1, 5, 10 and 30 s after the trip.
+        #   * kinetics alone (no xenon): within 3 % (measured 0.5, 0.2, 0.1
+        #     and 0.1 %).
+        #   * with xenon, as a fraction of the flux just before the trip:
+        #     within 3 % (measured 0.2 to 1.3 %). The raw flux differs more
+        #     (about 6 %), because the startup excursion is far sharper at
+        #     the real value and leaves a little more xenon behind; that is
+        #     the fast-rod-pull limitation in docs/ARCHITECTURE.md.
+        def run(generation_time, xenon):
+            r = phys.ReactorPhysics(generation_time, model_xenon=xenon)
+            for i in range(6000):
                 rods = 72.0 * min(1.0, i * 0.05 / 60.0)
                 r.step("0.05", rods, rods, 1, 1, 0, 0)
+            before = r.flux_percent_exact
             out = []
             for i in range(1, 601):
                 r.step("0.05", 0, 0, 1, 1, 0, 0)
                 if i in (20, 100, 200, 600):
-                    out.append(r.flux_percent_exact)
+                    out.append(r.flux_percent_exact / before)
             return out
-        real = run(phys.LAMBDA_STAR_REAL)
-        stand_in = run(phys.LAMBDA_STAR)
-        old = run("0.01")
-        for got, want in zip(stand_in, real):
-            self.assertLess(abs(got - want) / want, phys.xm.from_decimal("0.03"))
-        self.assertGreater(abs(old[-1] - real[-1]) / real[-1],
-                           phys.xm.from_decimal("0.10"))
+        three = phys.xm.from_decimal("0.03")
+        for xenon in (False, True):
+            real = run(phys.LAMBDA_STAR_REAL, xenon)
+            stand_in = run(phys.LAMBDA_STAR, xenon)
+            for got, want in zip(stand_in, real):
+                self.assertLess(abs(got - want) / want, three)
+        # The old 0.01 s stand-in is 6.5 % off 1 s after the trip (37 % at
+        # 0.5 s), so the test can tell a poor stand-in from a good one.
+        old = run("0.01", False)
+        real = run(phys.LAMBDA_STAR_REAL, False)
+        self.assertGreater(abs(old[0] - real[0]) / real[0],
+                           phys.xm.from_decimal("0.05"))
 
 # ==========================================================================
 # The reference reactor host
@@ -1057,15 +1135,22 @@ class TestReactorHost(unittest.TestCase):
     # -- direct plant trips ------------------------------------------------
 
     @staticmethod
-    def _plant_at(rods, seconds=120.0):
-        """A plant brought up on a 60 s rod ramp to `rods` % and held, with
-        the random fault injector off. 72 % settles around 107 % power."""
+    def _plant_at(rods, seconds=120.0, hold_flux=None):
+        """A plant brought up on a 60 s rod ramp to `rods` % with the random
+        fault injector off. With hold_flux, the rods are then nudged to hold
+        that flux (as a player does against xenon); otherwise they stay put.
+        Returns (sim, snap, rod position)."""
         sim = host.ReactorHost(seed=1)
         snap = sim.snapshot()
-        for i in range(int(seconds / float(phys.PHYSICS_DT))):
-            target = rods * min(1.0, i * float(phys.PHYSICS_DT) / 60.0)
+        dt = float(phys.PHYSICS_DT)
+        target = 0.0
+        for i in range(int(seconds / dt)):
+            if i * dt < 60.0 or hold_flux is None:
+                target = rods * min(1.0, i * dt / 60.0)
+            else:
+                target += 0.01 * (hold_flux - snap["flux_pct"]) * dt
             snap = sim.advance(1, target, target, False, False)
-        return sim, snap
+        return sim, snap, target
 
     def _trip_time(self, sim, fault, rods, within_s):
         """Force `fault` and return the seconds until the plant scrams and
@@ -1079,19 +1164,19 @@ class TestReactorHost(unittest.TestCase):
         return None, []
 
     def test_loss_of_coolant_flow_at_full_power_scrams(self):
-        sim, snap = self._plant_at(72.0)
+        sim, snap, rods = self._plant_at(72.0, 180.0, hold_flux=100.0)
         self.assertGreater(snap["flux_pct"], 95.0)
         self.assertFalse(snap["scram"])
-        took, events = self._trip_time(sim, "feedwater_total_loss", 72.0, 2.0)
+        took, events = self._trip_time(sim, "feedwater_total_loss", rods, 2.0)
         self.assertIsNotNone(took, "losing coolant flow at full power must scram")
         self.assertLessEqual(took, 1.0)
         self.assertIn("AUTO SCRAM -- LOSS OF COOLANT FLOW", events)
 
     def test_turbine_trip_at_full_power_scrams(self):
-        sim, snap = self._plant_at(72.0)
+        sim, snap, rods = self._plant_at(72.0, 180.0, hold_flux=100.0)
         self.assertGreater(snap["flux_pct"], 95.0)
         self.assertFalse(snap["scram"])
-        took, events = self._trip_time(sim, "turbine_trip", 72.0, 2.0)
+        took, events = self._trip_time(sim, "turbine_trip", rods, 2.0)
         self.assertIsNotNone(took, "a turbine trip at full power must scram")
         self.assertLessEqual(took, 1.0)
         self.assertIn("AUTO SCRAM -- TURBINE TRIP", events)
@@ -1100,7 +1185,7 @@ class TestReactorHost(unittest.TestCase):
         # Below the 10 % arming level a flow loss or a turbine trip is no
         # danger to the core, so neither scrams a plant that is barely on.
         for fault in ("feedwater_total_loss", "turbine_trip"):
-            sim, snap = self._plant_at(60.0, seconds=60.0)
+            sim, snap, _ = self._plant_at(60.0, seconds=60.0)
             self.assertLess(snap["flux_pct"], 10.0)
             took, _ = self._trip_time(sim, fault, 60.0, 5.0)
             self.assertIsNone(took, fault + " must not scram a plant below 10 %")
@@ -1110,10 +1195,10 @@ class TestReactorHost(unittest.TestCase):
         # under the old 50 % arming level before any other channel agreed,
         # and the plant never tripped. Nothing but the flow signal is high
         # on the trip tick here.
-        sim, _ = self._plant_at(72.0)
+        sim, _, rods = self._plant_at(72.0, 180.0, hold_flux=100.0)
         g = sim.vm.get_global
         sim.vm.inject_fault("feedwater_total_loss")
-        snap = sim.advance(1, 72.0, 72.0, False, False)
+        snap = sim.advance(1, rods, rods, False, False)
         self.assertTrue(snap["scram"])
         self.assertEqual(g("trip_votes"), 0)
 
@@ -1123,9 +1208,9 @@ class TestReactorHost(unittest.TestCase):
         # through the whole fault without a trip.
         for fault, duration_s in (("turbine_runback", 120.0),
                                   ("feedwater_failure", 45.0)):
-            sim, snap = self._plant_at(72.0)
+            sim, snap, rods = self._plant_at(72.0, 180.0, hold_flux=100.0)
             self.assertGreater(snap["flux_pct"], 95.0)
-            took, events = self._trip_time(sim, fault, 72.0, duration_s + 5.0)
+            took, events = self._trip_time(sim, fault, rods, duration_s + 5.0)
             self.assertIsNone(took, "%s at full power must not scram (%s)"
                               % (fault, events))
 

@@ -223,18 +223,18 @@ useful mods are a one-line change in here.
 | Param | Default | What it does |
 |---|---|---|
 | `trip_flux_pct` | `150.0` | Neutron flux (% of rated power) high channel — one vote toward an automatic SCRAM. |
-| `trip_fuel_temp_c` | `1800.0` | Fuel temperature (°C) high channel — one vote toward an automatic SCRAM. |
-| `trip_pressure_mpa` | `18.5` | Primary loop pressure (MPa) high channel — one vote toward an automatic SCRAM. |
+| `trip_fuel_temp_c` | `1000.0` | Fuel temperature (°C) high channel — one vote toward an automatic SCRAM. |
+| `trip_pressure_mpa` | `16.6` | Primary loop pressure (MPa) high channel — one vote toward an automatic SCRAM. |
 | `trip_lowflow_frac` | `0.5` | Coolant flow fraction (0–1) below which the loss-of-flow trip scrams the plant on its own (no vote needed). |
 | `trip_lowflow_power_pct` | `10.0` | The loss-of-flow trip only arms above this power level — a shutdown reactor at low flow isn't dangerous. |
 | `trip_turbine_load_frac` | `0.1` | Turbine load fraction (0–1) below which the turbine-trip reactor trip scrams the plant on its own. |
 | `trip_turbine_power_pct` | `10.0` | The turbine-trip reactor trip only arms above this power level. |
 | `warn_flux_pct` | `115.0` | Advisory "CAUTION" alarm threshold for flux — below the trip point, just a warning. |
-| `warn_fuel_temp_c` | `1200.0` | Advisory alarm threshold for fuel temperature. |
-| `warn_pressure_mpa` | `17.5` | Advisory alarm threshold for pressure. |
-| `meltdown_temp_c` | `2800.0` | Fuel temperature that starts the meltdown countdown if sustained. |
+| `warn_fuel_temp_c` | `800.0` | Advisory alarm threshold for fuel temperature. |
+| `warn_pressure_mpa` | `16.2` | Advisory alarm threshold for pressure. |
+| `meltdown_temp_c` | `1200.0` | Fuel temperature that starts the meltdown countdown if sustained. |
 | `meltdown_sustain_s` | `5.0` | How many continuous seconds above `meltdown_temp_c` before the core is lost. |
-| `overheat_temp_c` | `1500.0` | Threshold for the "OVERHEAT" operating state (cosmetic/informational, not a trip). |
+| `overheat_temp_c` | `900.0` | Threshold for the "OVERHEAT" operating state (cosmetic/informational, not a trip). |
 | `startup_flux_pct` | `3.0` | Below this, the state machine reads "STARTUP." |
 | `ascension_flux_pct` | `60.0` | Above this, the state machine reads "STEADY" instead of "POWER ASCENSION." |
 | `survive_time_s` | `900.0` | Seconds of survival needed for a win (900 = 15 minutes). |

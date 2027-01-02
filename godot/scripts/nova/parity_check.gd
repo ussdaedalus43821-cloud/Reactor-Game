@@ -273,7 +273,7 @@ func _compare_frame(want: Dictionary, got: Dictionary, index: int,
 		trace_label: String = "reactor trace") -> void:
 	var label := "%s frame %d (t=%s)" % [trace_label, index, str(want["t"])]
 	for key in ["flux_pct", "fuel_temp_c", "pressure_mpa", "reactivity_pcm",
-			"xenon_pcm", "rod_a", "t"]:
+			"xenon_pcm", "void_pct", "rod_a", "t"]:
 		var got_key: String = "t_text" if key == "t" else key + "_text"
 		if str(want[key]) != str(got[got_key]):
 			_fail(label, key, want[key], got[got_key])

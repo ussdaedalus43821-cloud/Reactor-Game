@@ -114,7 +114,7 @@ func reset() -> void:
 	for i in range(6):
 		var produced := ExactMath.w_mul_div(n_w, BETA_UPCM[i], LAMBDA_DIV)
 		y.append(ExactMath.w_mul_div(produced, LAMBDA_DEN, LAMBDA_NUM[i]))
-	var cold := ExactMath.w_from_int(270 * TW)
+	var cold := ExactMath.w_from_int(292 * TW)
 	y.append(cold)
 	y.append(cold)
 	y.append(cold)
@@ -199,9 +199,78 @@ func _moderator_upcm(mod_w: Array) -> int:
 	return ExactMath.w_to_int(ExactMath.w_mul_div(delta, -6000000, TW))
 
 
-func _rho_upcm(fuel_w: Array, mod_w: Array) -> int:
+## te_w is the coolant energy temperature (y[8]).
+func _rho_upcm(fuel_w: Array, te_w: Array) -> int:
+	var cs := coolant_state(te_w)
+	return _rho_parts(fuel_w, cs[0], int(cs[1]))
+
+
+func _rho_parts(fuel_w: Array, tm_w: Array, void_u: int) -> int:
 	return bank_worth_upcm(_rod_a) + bank_worth_upcm(_rod_b) \
-			+ _doppler_upcm(fuel_w) + _moderator_upcm(mod_w) + _xenon
+			+ _doppler_upcm(fuel_w) + _moderator_upcm(tm_w) + void_upcm(void_u) + _xenon
+
+
+# ---- boiling (see the reference core for the model) ----------------------
+
+const TSAT_P_UMPA := [100000, 1000000, 2000000, 3000000, 4000000, 5000000,
+		6000000, 7000000, 8000000, 9000000, 10000000, 11000000, 12000000,
+		13000000, 14000000, 15000000, 16000000, 17000000, 18000000, 19000000,
+		20000000, 21000000, 22000000]
+const TSAT_MILLI_C := [99610, 179880, 212380, 233860, 250360, 263940, 275590,
+		285830, 295010, 303350, 311000, 318080, 324680, 330830,
+		336670, 342160, 347360, 352290, 356990, 361470, 365750,
+		369830, 373710]
+const BOIL_LATENT_C := 140
+const BOIL_LATENT_W := 140000000000000
+const STEAM_DENSITY_RATIO_NUM := 17
+const STEAM_DENSITY_RATIO_DEN := 100
+const VOID_FULL_UPCM := -12000000000
+const VOID_U := 1000000
+const DNB_LOSS_NUM := 9
+const DNB_LOSS_DEN := 10
+
+
+## Primary pressure in micro-MPa from the coolant energy temperature.
+static func pressure_umpa(te_w: Array) -> int:
+	var delta := ExactMath.w_sub(te_w, ExactMath.w_from_int(308500000000000))
+	var micro := 15500000 + ExactMath.w_to_int(ExactMath.w_mul_div(delta, 50000, TW))
+	return clampi(micro, 100000, 17200000)
+
+
+## Saturation temperature at TW for a pressure in micro-MPa.
+static func tsat_w(p_umpa: int) -> int:
+	var last := TSAT_P_UMPA.size() - 1
+	var p := clampi(p_umpa, int(TSAT_P_UMPA[0]), int(TSAT_P_UMPA[last]))
+	var i := 0
+	while i < last - 1 and p > int(TSAT_P_UMPA[i + 1]):
+		i += 1
+	var lo := int(TSAT_MILLI_C[i])
+	var hi := int(TSAT_MILLI_C[i + 1])
+	var scale := TW / 1000
+	var step := ExactMath.w_mul_div(ExactMath.w_from_int((hi - lo) * scale),
+			p - int(TSAT_P_UMPA[i]), int(TSAT_P_UMPA[i + 1]) - int(TSAT_P_UMPA[i]))
+	return lo * scale + ExactMath.w_to_int(step)
+
+
+## [coolant temperature (wide, TW), void fraction (micro), pressure (micro-MPa)]
+## for a coolant energy temperature. Mirrors coolant_state in the reference.
+static func coolant_state(te_w: Array) -> Array:
+	var p := pressure_umpa(te_w)
+	var sat := tsat_w(p)
+	var excess := ExactMath.w_sub(te_w, ExactMath.w_from_int(sat))
+	if ExactMath.w_cmp_signed(excess, ExactMath.w_zero()) <= 0:
+		return [te_w, 0, p]
+	if ExactMath.w_cmp_signed(excess, ExactMath.w_from_int(BOIL_LATENT_W)) >= 0:
+		return [ExactMath.w_sub(te_w, ExactMath.w_from_int(BOIL_LATENT_W)), VOID_U, p]
+	var ex := ExactMath.w_to_int(excess)
+	var den := STEAM_DENSITY_RATIO_DEN * ex + STEAM_DENSITY_RATIO_NUM * (BOIL_LATENT_W - ex)
+	var void_u := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(ex),
+			STEAM_DENSITY_RATIO_DEN * VOID_U, den))
+	return [ExactMath.w_from_int(sat), void_u, p]
+
+
+static func void_upcm(void_u: int) -> int:
+	return ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(VOID_FULL_UPCM), void_u, VOID_U))
 
 
 func _working() -> Array:
@@ -371,8 +440,29 @@ func fuel_temp_exact() -> Dictionary:
 	return _temp_exact(7)
 
 
+## The coolant's temperature (held at saturation while it boils).
 func mod_temp_exact() -> Dictionary:
+	return _wide_rat(coolant_state(_t8())[0], TW)
+
+
+## y[8]: the coolant's energy as an all-liquid temperature.
+func coolant_energy_temp_exact() -> Dictionary:
 	return _temp_exact(8)
+
+
+## Share of the core coolant volume that is steam, in percent.
+func void_percent_exact() -> Dictionary:
+	return ExactMath.rat(int(coolant_state(_t8())[1]) * 100, VOID_U)
+
+
+func void_percent() -> float:
+	return ExactMath.rat_to_boundary_float(void_percent_exact())
+
+
+func _t8() -> Array:
+	return ExactMath.w_add(
+			ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[8])), TW / TS),
+			ExactMath.w_from_int(int(rem[8])))
 
 
 func out_temp_exact() -> Dictionary:
@@ -380,13 +470,7 @@ func out_temp_exact() -> Dictionary:
 
 
 func pressure_exact() -> Dictionary:
-	var mod_w := ExactMath.w_add(
-			ExactMath.w_mul_int(ExactMath.w_from_int(int(stored[8])), TW / TS),
-			ExactMath.w_from_int(int(rem[8])))
-	var delta := ExactMath.w_sub(mod_w, ExactMath.w_from_int(290 * TW))
-	var micro := 15500000 + ExactMath.w_to_int(ExactMath.w_mul_div(delta, 20000, TW))
-	micro = clampi(micro, 100000, 22000000)
-	return ExactMath.rat(micro, 1000000)
+	return ExactMath.rat(pressure_umpa(_t8()), 1000000)
 
 
 static func _wide_rat(num: Array, den: int) -> Dictionary:
@@ -441,9 +525,11 @@ func reactivity_pcm_float() -> float:
 func _derivs(y: Array) -> Array:
 	var n: Array = y[0]
 	var fuel: Array = y[7]
-	var mod: Array = y[8]
+	var cs := coolant_state(y[8])
+	var mod: Array = cs[0]
+	var void_u := int(cs[1])
 	var out_t: Array = y[9]
-	var rho := _rho_upcm(fuel, mod)
+	var rho := _rho_parts(fuel, mod, void_u)
 	var dn := ExactMath.w_mul_div(n, rho - BETA_TOTAL_UPCM, LAMBDA_DIV)
 	for i in range(6):
 		dn = ExactMath.w_add(dn, ExactMath.w_mul_div(y[1 + i], LAMBDA_NUM[i], LAMBDA_DEN))
@@ -457,15 +543,19 @@ func _derivs(y: Array) -> Array:
 
 	var p_upct := ExactMath.w_to_int(ExactMath.w_mul_div(n, 100 * FS, NW)) + _decay
 	var d_fm := ExactMath.w_sub(fuel, mod)
-	var heat_fm := ExactMath.w_to_int(ExactMath.w_mul_div(d_fm, ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(16), _flow, 10)), TW))
+	var g := _flow - ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(_flow),
+			DNB_LOSS_NUM * void_u, DNB_LOSS_DEN * VOID_U))
+	var htc := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(321), g, 1000))
+	var heat_fm := ExactMath.w_to_int(ExactMath.w_mul_div(d_fm, htc, TW))
 	result[7] = ExactMath.w_mul_div(ExactMath.w_from_int(p_upct - heat_fm), TW, 2 * FS)
 
-	var d_mo := ExactMath.w_sub(mod, ExactMath.w_from_int(270 * TW))
-	var heat_mo := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(12), _load, 10))
+	var d_mo := ExactMath.w_sub(mod, ExactMath.w_from_int(292 * TW))
+	var heat_mo := ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(606), _load, 100))
 	heat_mo = ExactMath.w_to_int(ExactMath.w_mul_div(ExactMath.w_from_int(heat_mo), _flow, FS))
 	heat_mo = ExactMath.w_to_int(ExactMath.w_mul_div(d_mo, heat_mo, TW))
-	result[8] = ExactMath.w_mul_div(ExactMath.w_from_int(heat_fm - heat_mo), TW, 8 * FS)
-	result[9] = ExactMath.w_mul_div(ExactMath.w_sub(mod, out_t), 1, 3)
+	result[8] = ExactMath.w_mul_div(ExactMath.w_from_int(heat_fm - heat_mo), TW, 64 * FS)
+	var hot_leg := ExactMath.w_sub(ExactMath.w_mul_int(mod, 2), ExactMath.w_from_int(292 * TW))
+	result[9] = ExactMath.w_mul_div(ExactMath.w_sub(hot_leg, out_t), 1, 3)
 	return result
 
 
@@ -552,6 +642,12 @@ func _split_count(y: Array, h_num: int, h_den: int) -> int:
 			NW / 1000000)
 	k = maxi(k, 1)
 	while k < MAX_SPLIT_K and ExactMath.w_cmp_signed(ExactMath.w_mul_int(unit, k * k), need) < 0:
+		k += 1
+	# Void loop, third order: 13 * h_num^3 * n6 <= 10 * k^3 * h_den^3 * 1e12.
+	var n6: Array = ExactMath.w_divmod_int(n_w, 1000000)[0]
+	var need3 := ExactMath.w_mul_int(n6, 13 * h_num * h_num * h_num)
+	var unit3 := ExactMath.w_mul_int(ExactMath.w_from_int(10 * h_den * h_den * h_den), NW / 1000000)
+	while k < MAX_SPLIT_K and ExactMath.w_cmp_signed(ExactMath.w_mul_int(unit3, k * k * k), need3) < 0:
 		k += 1
 	return k
 

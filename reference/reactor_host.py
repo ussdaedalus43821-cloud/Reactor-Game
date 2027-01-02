@@ -263,6 +263,7 @@ class ReactorHost:
             "reactivity_pcm": self.physics.reactivity_pcm_float,
             "decay_heat_pct": self._bound(decay),
             "xenon_worth_pcm": self.physics.xenon_worth_pcm,
+            "void_pct": self.physics.void_percent,
             "rod_a": self._bound(self.rod_a),
             "rod_b": self._bound(self.rod_b),
             "rod_target_a": self._bound(self.rod_target_a),
@@ -380,6 +381,8 @@ class ReactorHost:
             "out_temp_c": self.physics.out_temp,
             "pressure_mpa": self.physics.pressure,
             "pressure_mpa_text": self.exact_text(self.physics.pressure_exact),
+            "void_pct": self.physics.void_percent,
+            "void_pct_text": self.exact_text(self.physics.void_percent_exact),
             "reactivity_pcm": self.physics.reactivity_pcm_float,
             "reactivity_pcm_text": self.exact_text(self.physics.reactivity_pcm),
             "xenon_pcm_text": self.exact_text(self.xenon_pcm

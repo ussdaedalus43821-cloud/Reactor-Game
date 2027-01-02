@@ -85,20 +85,31 @@ ALPHA_MOD_PCM_PER_C = xm.from_decimal("-6.0")
 TF_REF_C = xm.from_decimal("300")
 TM_REF_C = xm.from_decimal("290")
 
+# Thermal model, calibrated to a four-loop pressurized water reactor at
+# 100 % power: cold leg (steam generator outlet) 292 C, core average 308.5
+# C, hot leg 325 C, average fuel 620 C, pressurizer 15.5 MPa. In percent of
+# rated power per degree C:
+#   fuel -> coolant   HTC_FUEL_MOD * flow * (1 - 0.9 * void) * (Tf - Tm)
+#   coolant -> sink   HTC_MOD_OUT * load * flow * (Tm - T_FEED_C)
+# so at 100 % Tm - 292 = 100 / 6.06 = 16.5 and Tf - Tm = 100 / 0.321 = 311.
+# C_FUEL and C_MOD are heat capacities in %-seconds per degree C (fuel time
+# constant about 6 s, coolant about 10 s).
 C_FUEL = xm.from_decimal("2.0")
-C_MOD = xm.from_decimal("8.0")
-HTC_FUEL_MOD = xm.from_decimal("1.6")
-HTC_MOD_OUT = xm.from_decimal("1.2")
-T_FEED_C = xm.from_decimal("270")
+C_MOD = xm.from_decimal("64.0")
+HTC_FUEL_MOD = xm.from_decimal("0.321")
+HTC_MOD_OUT = xm.from_decimal("6.06")
+T_FEED_C = xm.from_decimal("292")
 TAU_OUTLET = xm.from_decimal("3.0")
-T_COLD_C = xm.from_decimal("270")
+T_COLD_C = xm.from_decimal("292")      # hot standby: no-load temperature
 
 MIN_FLUX = xm.from_decimal("1e-12")
 
+# Pressurizer: 15.5 MPa at the 308.5 C full-power average, rising 0.05 MPa
+# per degree as the coolant swells, held at 17.2 MPa by the safety valves.
 PRESSURE_BASE_MPA = xm.from_decimal("15.5")
-PRESSURE_PER_C = xm.from_decimal("0.02")
+PRESSURE_PER_C = xm.from_decimal("0.05")
 PRESSURE_MIN_MPA = xm.from_decimal("0.1")
-PRESSURE_MAX_MPA = xm.from_decimal("22.0")
+PRESSURE_MAX_MPA = xm.from_decimal("17.2")
 
 MAX_ROD_RATE_PCT_S = xm.from_decimal("20")
 
@@ -141,8 +152,8 @@ MAX_SPLIT_K = 16               # ... and at most 16 ways at a time
 #   h^2 * STIFF_COUPLING * n <= 1
 # |rho - beta| / Lambda in 1/s is |rho - beta|_upcm / lam_div, where
 # lam_div = 1e11 * Lambda (1e8 at Lambda = 0.001). STIFF_RATE_BASE covers
-# the fastest precursor (3.01/s) and the thermal rates (0.8 + 0.15 +
-# 0.33/s). STIFF_COUPLING is the Doppler loop gain, |alpha_fuel| / Lambda *
+# the fastest precursor (3.01/s) and the thermal rates (fuel 0.16, coolant
+# 0.10 and hot leg 0.33/s at the real-PWR calibration). STIFF_COUPLING is the Doppler loop gain, |alpha_fuel| / Lambda *
 # (100 / C_fuel) = 9e-4 / Lambda per s^2 per unit n, rounded up to 1e-3 /
 # Lambda. Explicit RK4 is stable to about 2.8 on both axes, so these keep a
 # factor of about 2.8 in hand.
@@ -158,6 +169,82 @@ C_LIMIT_W = 5000000 * NW
 T_LIMIT_W = 100000 * TW
 
 BACKEND = "exact"
+
+# ---------------------------------------------------------------------------
+# Boiling
+#
+# y[8] is the coolant's energy, written as the temperature it would have if
+# it were all liquid (T_e). Below the saturation temperature at the current
+# pressure the coolant is that hot and has no steam in it. Above it, the
+# coolant stays at saturation and the extra energy is steam: quality
+# x = (T_e - T_sat) / BOIL_LATENT_C, where BOIL_LATENT_C is the latent heat
+# over the liquid's specific heat near 16 MPa (about 1,000 kJ/kg over 7
+# kJ/kg/K = 140 C). Void fraction, the share of the volume that is steam,
+# follows the homogeneous model at a steam-to-water density ratio of 0.17:
+# void = x / (x + 0.17 * (1 - x)). Past x = 1 the coolant is all steam and
+# heats again. Steam in the core has two effects:
+#   * reactivity: VOID_FULL_PCM (-12,000 pcm) at full void, linear in void
+#     (about -120 pcm per % void, a PWR-like negative void coefficient), so
+#     boiling shuts the chain reaction down;
+#   * heat transfer from the fuel falls to 10 % at full void (departure
+#     from nucleate boiling), so decay heat can still overheat the fuel.
+# Saturation temperatures come from the IAPWS steam tables at 0.1 MPa and
+# every whole MPa from 1 to 22, joined by straight lines.
+# ---------------------------------------------------------------------------
+TSAT_P_UMPA = [100000, 1000000, 2000000, 3000000, 4000000, 5000000,
+               6000000, 7000000, 8000000, 9000000, 10000000, 11000000,
+               12000000, 13000000, 14000000, 15000000, 16000000, 17000000,
+               18000000, 19000000, 20000000, 21000000, 22000000]
+TSAT_MILLI_C = [99610, 179880, 212380, 233860, 250360, 263940, 275590,
+                285830, 295010, 303350, 311000, 318080, 324680, 330830,
+                336670, 342160, 347360, 352290, 356990, 361470, 365750,
+                369830, 373710]
+BOIL_LATENT_C = 140
+BOIL_LATENT_W = BOIL_LATENT_C * 1000000000000       # at TW
+STEAM_DENSITY_RATIO_NUM = 17                        # 0.17
+STEAM_DENSITY_RATIO_DEN = 100
+VOID_FULL_UPCM = -12000 * 1000000
+VOID_U = 1000000                                    # void fraction in micro
+DNB_LOSS_NUM = 9                                    # heat transfer * (1 - 0.9 void)
+DNB_LOSS_DEN = 10
+
+
+def pressure_umpa(te_w: int) -> int:
+    """Primary pressure in micro-MPa from the coolant energy temperature."""
+    micro = 15500000 + mul_div(50000, te_w - 308500000000000, 1000000000000)
+    return clamp(micro, 100000, 17200000)
+
+
+def tsat_w(p_umpa: int) -> int:
+    """Saturation temperature at TW for a pressure in micro-MPa."""
+    p = clamp(p_umpa, TSAT_P_UMPA[0], TSAT_P_UMPA[-1])
+    i = 0
+    while i < len(TSAT_P_UMPA) - 2 and p > TSAT_P_UMPA[i + 1]:
+        i += 1
+    lo, hi = TSAT_MILLI_C[i], TSAT_MILLI_C[i + 1]
+    scale = 1000000000000 // 1000
+    return lo * scale + mul_div((hi - lo) * scale, p - TSAT_P_UMPA[i],
+                                TSAT_P_UMPA[i + 1] - TSAT_P_UMPA[i])
+
+
+def coolant_state(te_w: int):
+    """(coolant temperature at TW, void fraction in micro, pressure in
+    micro-MPa) for a coolant energy temperature te_w."""
+    p_umpa = pressure_umpa(te_w)
+    sat = tsat_w(p_umpa)
+    excess = te_w - sat
+    if excess <= 0:
+        return te_w, 0, p_umpa
+    if excess >= BOIL_LATENT_W:
+        return te_w - BOIL_LATENT_W, VOID_U, p_umpa
+    den = (STEAM_DENSITY_RATIO_DEN * excess
+           + STEAM_DENSITY_RATIO_NUM * (BOIL_LATENT_W - excess))
+    void = mul_div(excess, STEAM_DENSITY_RATIO_DEN * VOID_U, den)
+    return sat, void, p_umpa
+
+
+def void_upcm(void_u: int) -> int:
+    return mul_div(VOID_FULL_UPCM, void_u, VOID_U)
 
 # ---------------------------------------------------------------------------
 # Xenon-135
@@ -348,9 +435,13 @@ def moderator_upcm(mod_w: int) -> int:
     return mul_div(-6000000, mod_w - 290 * TW, TW)
 
 
-def total_reactivity_upcm(rod_a_u, rod_b_u, fuel_w, mod_w, xenon_upcm) -> int:
+def total_reactivity_upcm(rod_a_u, rod_b_u, fuel_w, te_w, xenon_upcm) -> int:
+    """te_w is the coolant energy temperature (y[8]); the moderator term
+    uses the coolant's real temperature and the void term its steam."""
+    tm_w, void_u, _ = coolant_state(te_w)
     return (bank_worth_upcm(rod_a_u) + bank_worth_upcm(rod_b_u)
-            + doppler_upcm(fuel_w) + moderator_upcm(mod_w) + xenon_upcm)
+            + doppler_upcm(fuel_w) + moderator_upcm(tm_w) + void_upcm(void_u)
+            + xenon_upcm)
 
 
 def doppler_reactivity_pcm(fuel_temp_c) -> Fraction:
@@ -366,6 +457,8 @@ def moderator_reactivity_pcm(mod_temp_c) -> Fraction:
 
 
 def total_reactivity_pcm(rod_a, rod_b, fuel_temp_c, mod_temp_c, xenon_pcm):
+    """For a coolant at mod_temp_c with no steam in it (mod_temp_c below
+    saturation)."""
     fuel_w = xm.round_half_up(as_rat(fuel_temp_c).numerator * TW,
                               as_rat(fuel_temp_c).denominator)
     mod_w = xm.round_half_up(as_rat(mod_temp_c).numerator * TW,
@@ -374,20 +467,20 @@ def total_reactivity_pcm(rod_a, rod_b, fuel_temp_c, mod_temp_c, xenon_pcm):
         as_micro(rod_a), as_micro(rod_b), fuel_w, mod_w, as_upcm(xenon_pcm)), PCM_U)
 
 
-def pressure_mpa(mod_temp_c) -> Fraction:
-    mod_w = xm.round_half_up(as_rat(mod_temp_c).numerator * TW,
-                             as_rat(mod_temp_c).denominator)
-    # 15.5 + 0.02 * (T - 290), clamped. Result as micro-MPa then back.
-    micro = 15500000 + mul_div(20000, mod_w - 290 * TW, TW)
-    micro = clamp(micro, 100000, 22000000)
-    return Fraction(micro, 1000000)
+def pressure_mpa(coolant_energy_temp_c) -> Fraction:
+    te_w = xm.round_half_up(as_rat(coolant_energy_temp_c).numerator * TW,
+                            as_rat(coolant_energy_temp_c).denominator)
+    return Fraction(pressure_umpa(te_w), 1000000)
 
 
 def _derivs(y, p):
     """Integer derivatives. y and the result are working-scale units per second."""
     n = y[0]
-    fuel, mod, out = y[7], y[8], y[9]
-    rho = total_reactivity_upcm(p["rod_a"], p["rod_b"], fuel, mod, p["xenon"])
+    fuel, te, out = y[7], y[8], y[9]
+    mod, void, _ = coolant_state(te)
+    rho = (bank_worth_upcm(p["rod_a"]) + bank_worth_upcm(p["rod_b"])
+           + doppler_upcm(fuel) + moderator_upcm(mod) + void_upcm(void)
+           + p["xenon"])
 
     # dn = ((rho - beta) / Lambda) * n + sum(lambda_i * C_i), with the
     # reactivities in micro-pcm: (rho_upcm - beta_upcm) * n / (1e11 * Lambda)
@@ -407,24 +500,23 @@ def _derivs(y, p):
     p_upct = mul_div(n, 100 * FS, NW) + p["decay"]
     flow = p["flow"]
     load = p["load"]
-    # heat_fuel = 1.6 * flow * (Tf - Tm), in micro-percent-equivalent
-    # 1.6 * (flow/1e6) * (dT_w / TW) * 1e6 micro-percent
-    # = 1.6 * flow * dT_w / 1e9
-    d_fm = fuel - mod
-    heat_fm = mul_div(mul_div(16, flow, 10), d_fm, TW)
-    # dTf/dt = (p - heat) / 2, then * TW to working units per second
-    # p is micro-percent, so p/1e6 is percent, numerically equal to the
-    # power term used by the original model.
+    # Fuel to coolant: 0.321 * flow * (1 - 0.9 * void) * (Tf - Tm), in
+    # micro-percent. Steam on the fuel (departure from nucleate boiling)
+    # cuts the heat transfer.
+    g = flow - mul_div(flow, DNB_LOSS_NUM * void, DNB_LOSS_DEN * VOID_U)
+    heat_fm = mul_div(mul_div(321, g, 1000), fuel - mod, TW)
+    # dTf/dt = (p - heat) / C_FUEL (2), in working units per second.
     result[7] = mul_div(p_upct - heat_fm, TW, 2 * FS)
 
-    d_mo = mod - 270 * TW
-    # 1.2 * load * flow * (Tm - 270), result in micro-percent.
-    heat_mo = mul_div(12, load, 10)
+    # Coolant to the steam generators: 6.06 * load * flow * (Tm - 292).
+    heat_mo = mul_div(606, load, 100)
     heat_mo = mul_div(heat_mo, flow, FS)
-    heat_mo = mul_div(heat_mo, d_mo, TW)
-    result[8] = mul_div(heat_fm - heat_mo, TW, 8 * FS)
+    heat_mo = mul_div(heat_mo, mod - 292 * TW, TW)
+    # dT_e/dt = (heat in - heat out) / C_MOD (64).
+    result[8] = mul_div(heat_fm - heat_mo, TW, 64 * FS)
 
-    result[9] = mul_div(mod - out, 1, 3)
+    # The hot leg lags the core: it heads for 2 * Tm - 292 (325 C at 100 %).
+    result[9] = mul_div(2 * mod - 292 * TW - out, 1, 3)
     return result
 
 
@@ -499,6 +591,16 @@ def _split_count(y, h_num, h_den, p) -> int:
     unit = h_den * h_den * lam * (NW // 1000000)
     k = max(k, 1)
     while k < MAX_SPLIT_K and k * k * unit < need:
+        k += 1
+    # Void loop (n -> fuel -> coolant steam -> reactivity), third order:
+    # h^3 * VOID_COUPLING * n <= 1, VOID_COUPLING = 1.3 per s^3 per unit n
+    # (100 / C_FUEL * HTC_FUEL_MOD / C_MOD * 0.12 * max dvoid/dT_e / Lambda
+    # = 1.26, rounded up). Compared at 1e-6 of n so the GDScript wide
+    # integers stay small: 13 * h_num^3 * n6 <= 10 * k^3 * h_den^3 * 1e12.
+    n6 = n_w // 1000000
+    need3 = 13 * h_num * h_num * h_num * n6
+    unit3 = 10 * h_den * h_den * h_den * (NW // 1000000)
+    while k < MAX_SPLIT_K and k * k * k * unit3 < need3:
         k += 1
     return k
 
@@ -618,7 +720,7 @@ class ReactorPhysics:
             # beta / Lambda = beta_upcm / (1e11 * Lambda)
             produced = mul_div(BETA_UPCM[i], n_w, self.lam_div)
             y.append(mul_div(produced, LAMBDA_DEN, LAMBDA_NUM[i]))
-        cold = 270 * TW
+        cold = 292 * TW
         y.extend([cold, cold, cold])
         self.stored = [0] * 10
         self.rem = [0] * 10
@@ -692,7 +794,22 @@ class ReactorPhysics:
 
     @property
     def mod_temp_exact(self) -> Fraction:
+        """The coolant's temperature (held at saturation while it boils)."""
+        return Fraction(coolant_state(self._t_w(8))[0], TW)
+
+    @property
+    def coolant_energy_temp_exact(self) -> Fraction:
+        """y[8]: the coolant's energy as an all-liquid temperature."""
         return Fraction(self._t_w(8), TW)
+
+    @property
+    def void_percent_exact(self) -> Fraction:
+        """Share of the core coolant volume that is steam, in percent."""
+        return Fraction(coolant_state(self._t_w(8))[1] * 100, VOID_U)
+
+    @property
+    def void_percent(self) -> float:
+        return self._boundary_float(self.void_percent_exact)
 
     @property
     def out_temp_exact(self) -> Fraction:
@@ -700,7 +817,7 @@ class ReactorPhysics:
 
     @property
     def pressure_exact(self) -> Fraction:
-        return pressure_mpa(self.mod_temp_exact)
+        return Fraction(pressure_umpa(self._t_w(8)), 1000000)
 
     def _boundary_float(self, value: Fraction) -> float:
         return xm.float_from_scaled(
